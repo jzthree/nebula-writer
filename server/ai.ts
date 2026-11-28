@@ -23,6 +23,7 @@ import { writingStyleLines } from "./writing-style";
 import { cliSentenceVetter, describeObjections, unresolvedNote, vetEdits, vettingEnabled, type SentenceVetter, type VettingCliRunner } from "./sentence-vetting";
 import { ClaudeStreamParser, CodexStreamParser, runAgentTurn, type AgentEvent } from "./agent-runtime";
 import { onAntigravityAccounts, type AntigravityAccount } from "./antigravity-accounts";
+import { claudeAccountEnv, isClaudeLimitText, onClaudeAccounts, rememberClaudeSession, type ClaudeAccount } from "./claude-accounts";
 import { broadcastAiProgress } from "./realtime";
 import { containsAnchoredText, documentImageLabel, isImageCandidate, isTableCandidate, normalizeConfidence, normalizeWhitespace, replacementRequiresAuthorConfirmation, validateImageCandidate, validateTableCandidate } from "./suggestion-validation";
 import { documentTableLabel, gridForPrompt } from "../src/tables";
@@ -556,6 +557,30 @@ function buildRationale(instruction: string, mode: AiRequest["mode"]): string {
 }
 
 async function cliProvider(provider: CliProviderName, request: AiRequest, options: AiRunOptions = {}): Promise<AiResponse> {
+  if (provider !== "claude") {
+    return cliProviderOnce(provider, request, options);
+  }
+  // Claude runs on the first configured account with room (WRITER_CLAUDE_ACCOUNTS,
+  // server/claude-accounts.ts) and moves on to the next when one is out of usage.
+  const { outcome, account, movedFrom } = await onClaudeAccounts(
+    request.agentSessionId ?? null,
+    (sessionId) => cliProviderOnce(provider, { ...request, agentSessionId: sessionId }, options),
+    (response) => !response.suggestions.length && /could not complete this request/i.test(response.message) && isClaudeLimitText(response.message)
+  );
+  rememberClaudeSession(outcome.agentSessionId, account);
+  return withClaudeAccountNote(outcome, account, movedFrom);
+}
+
+/** Says in the reply's activity which Claude account ran it, when it was not the default login. */
+function withClaudeAccountNote(response: AiResponse, account: ClaudeAccount, movedFrom: ClaudeAccount[]): AiResponse {
+  if (!account.dir && !movedFrom.length) {
+    return response;
+  }
+  const why = movedFrom.length ? ` (${movedFrom.map((entry) => entry.label).join(", ")} ${movedFrom.length === 1 ? "is" : "are"} at the usage limit)` : "";
+  return { ...response, claudeAccount: account.label, activity: [...(response.activity ?? []), { at: new Date().toISOString(), kind: "status", summary: `Ran on the Claude account ${account.label}${why}.` }] };
+}
+
+async function cliProviderOnce(provider: CliProviderName, request: AiRequest, options: AiRunOptions = {}): Promise<AiResponse> {
   if (!isCliExecutionEnabled()) {
     return {
       provider,
@@ -1876,13 +1901,21 @@ export function vettingCliRunner(provider: string): VettingCliRunner | null {
     // The run's own model and effort when the vetter is the run's provider; the CLI's default otherwise.
     const modelArgs = sameProvider ? modelCliArgs(chosen, modelOptions) : [];
     if (chosen === "claude") {
-      const output = await runCliCommand(chosen, resolved.command, ["-p", ...modelArgs, "--tools", "", "--system-prompt", system, "--output-format", "json"], prompt, { signal });
-      try {
-        const parsed = JSON.parse(output.trim().split("\n").filter(Boolean).pop() ?? "{}") as { result?: unknown };
+      // A check that finds its account out of usage runs on the next account with room.
+      const { outcome } = await onClaudeAccounts(null, async () => {
+        const output = await runCliCommand(chosen, resolved.command!, ["-p", ...modelArgs, "--tools", "", "--system-prompt", system, "--output-format", "json"], prompt, { signal });
+        let parsed: { result?: unknown; is_error?: unknown };
+        try {
+          parsed = JSON.parse(output.trim().split("\n").filter(Boolean).pop() ?? "{}") as { result?: unknown; is_error?: unknown };
+        } catch {
+          return output;
+        }
+        if (parsed.is_error === true && typeof parsed.result === "string" && isClaudeLimitText(parsed.result)) {
+          throw new Error(parsed.result);
+        }
         return typeof parsed.result === "string" ? parsed.result : output;
-      } catch {
-        return output;
-      }
+      }, () => false);
+      return outcome;
     }
     const dir = mkdtempSync(join(tmpdir(), "nebula-writer-vet-"));
     const lastMessage = join(dir, "last-message.txt");
@@ -2127,6 +2160,10 @@ export function cliChildEnv(provider: CliProviderName, toolAccess: AiToolAccess 
   const homeEnv = PROVIDER_CHILD_HOME_ENV[provider];
   if (cliHome && homeEnv) {
     env[homeEnv] = cliHome;
+  }
+  if (provider === "claude") {
+    // A configured second Claude account is its own folder, signed in there (server/claude-accounts.ts).
+    Object.assign(env, claudeAccountEnv());
   }
   return env;
 }

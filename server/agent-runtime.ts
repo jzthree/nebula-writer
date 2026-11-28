@@ -1,5 +1,6 @@
 import type { AiModelOptions } from "../src/shared";
 import { registerSteerable, steerMessageText, type SteerResult } from "./steering";
+import { claudeAccountEnv } from "./claude-accounts";
 import { codexServiceTierArg, modelCliArgs } from "./model-catalog";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -258,7 +259,8 @@ function createAgentProcess(options: AgentTurnOptions, command: string, args: st
       args,
       label: "writer",
       cwd: options.workspaceDir,
-      env: { ...CLI_ENV_OVERRIDES } as Record<string, string>,
+      // A configured second Claude account (its own signed-in folder) is the one home var passed on.
+      env: { ...CLI_ENV_OVERRIDES, ...(options.provider === "claude" ? claudeAccountEnv() : {}) } as Record<string, string>,
       ...(input !== null ? { stdin: input, stdinOpen: true } : {}),
       // Let the client-side timeout below drive cancellation; give the gateway
       // a looser guard so the client wins the race and produces the nicer error.

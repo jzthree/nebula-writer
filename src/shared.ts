@@ -345,6 +345,8 @@ export interface AiResponse {
   provider: AiProviderName;
   /** Messages sent during the run that never reached it (no session could take them): send them as the next turn. */
   undeliveredSteers?: string[];
+  /** The Claude account (WRITER_CLAUDE_ACCOUNTS) that ran it, when not the default login. */
+  claudeAccount?: string | null;
   stagedInSession?: boolean;
   /** Conversation id to pass back as agentSessionId on the next request. */
   agentSessionId?: string | null;
