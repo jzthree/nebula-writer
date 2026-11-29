@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
@@ -7,10 +8,15 @@ import { basename, join, resolve } from "node:path";
  * stops at its usage limit, the run goes on with the next one that has room.
  *
  * WRITER_CLAUDE_ACCOUNTS lists them, comma separated: `default` is the login
- * Claude Code uses with no CLAUDE_CONFIG_DIR (~/.claude), anything else is a
- * Claude config folder signed in to its own account (CLAUDE_CONFIG_DIR, as
- * `claude /login` with that folder set leaves it, e.g. `default,~/.claude_team`).
- * Unset, Writer uses the default login only, as before.
+ * Claude Code uses with no CLAUDE_CONFIG_DIR (~/.claude); `key:<file>` runs
+ * Claude Code on the Anthropic API key in that file (ANTHROPIC_API_KEY), which
+ * bills the key's Console organization, and so its API credit (e.g. a Team
+ * plan's monthly Agent SDK / `claude -p` credit), not a plan's usage limits;
+ * anything else is a Claude config folder signed in to its own account
+ * (CLAUDE_CONFIG_DIR, as `claude /login` with that folder set leaves it), e.g.
+ * `key:~/.nebula-writer/team-api-key,default,~/.claude_team`. Unset, Writer
+ * uses the default login only, as before. The key is read when a run starts
+ * and is never logged or shown; keep its file private (chmod 600).
  *
  * A Claude session lives in the folder of the account that started it, so a
  * run that moves to another account starts a fresh session there; the
@@ -18,8 +24,10 @@ import { basename, join, resolve } from "node:path";
  */
 
 export interface ClaudeAccount {
-  /** CLAUDE_CONFIG_DIR, or null for the default login. */
+  /** CLAUDE_CONFIG_DIR, or null for the default login (and for an API key). */
   dir: string | null;
+  /** A file holding an Anthropic API key to run on instead of a login. */
+  keyFile?: string;
   /** Short name for the pane and the logs: "default", or the folder's name. */
   label: string;
 }
@@ -35,7 +43,11 @@ const sessionAccounts = new Map<string, string>();
 const scope = new AsyncLocalStorage<ClaudeAccount>();
 
 function keyOf(account: ClaudeAccount): string {
-  return account.dir ?? "default";
+  return account.keyFile ? `key:${account.keyFile}` : account.dir ?? "default";
+}
+
+function expandHome(path: string, home: string): string {
+  return resolve(path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path);
 }
 
 export function claudeAccounts(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): ClaudeAccount[] {
@@ -45,12 +57,15 @@ export function claudeAccounts(env: NodeJS.ProcessEnv = process.env, home: strin
   }
   const accounts: ClaudeAccount[] = [];
   for (const entry of raw.split(",").map((part) => part.trim()).filter(Boolean)) {
-    const account = /^default$/i.test(entry)
+    const keyFile = /^key:/i.test(entry) ? expandHome(entry.slice(4).trim(), home) : null;
+    const account: ClaudeAccount = /^default$/i.test(entry)
       ? DEFAULT_ACCOUNT
-      : (() => {
-        const dir = resolve(entry === "~" ? home : entry.startsWith("~/") ? join(home, entry.slice(2)) : entry);
-        return { dir, label: basename(dir).replace(/^\./, "") || dir };
-      })();
+      : keyFile
+        ? { dir: null, keyFile, label: `API key ${basename(keyFile)}` }
+        : (() => {
+          const dir = expandHome(entry, home);
+          return { dir, label: basename(dir).replace(/^\./, "") || dir };
+        })();
     if (!accounts.some((existing) => keyOf(existing) === keyOf(account))) {
       accounts.push(account);
     }
@@ -60,7 +75,7 @@ export function claudeAccounts(env: NodeJS.ProcessEnv = process.env, home: strin
 
 /** Claude's own words when an account is out of usage ("You've hit your weekly limit", "You've reached your Fable limit", …). */
 export function isClaudeLimitText(text: string): boolean {
-  return /\b(hit|reached) your [\w\s-]{0,40}limit\b|\busage limit\b|\bout of (usage )?credits?\b/i.test(text);
+  return /\b(hit|reached) your [\w\s-]{0,40}limit\b|\busage limit\b|\bout of (usage )?credits?\b|\bcredit balance is too low\b/i.test(text);
 }
 
 export function noteClaudeLimit(account: ClaudeAccount, now: number = Date.now()): void {
@@ -85,6 +100,18 @@ export function currentClaudeAccount(env: NodeJS.ProcessEnv = process.env): Clau
 /** What a Claude child needs in its environment to run as the current account. */
 export function claudeAccountEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const account = currentClaudeAccount(env);
+  if (account.keyFile) {
+    let key = "";
+    try {
+      key = readFileSync(account.keyFile, "utf8").trim();
+    } catch {
+      // Reported below without the path's contents.
+    }
+    if (!key) {
+      throw new Error(`Writer's Claude API key file (${account.keyFile}, in WRITER_CLAUDE_ACCOUNTS) could not be read or is empty.`);
+    }
+    return { ANTHROPIC_API_KEY: key };
+  }
   return account.dir ? { CLAUDE_CONFIG_DIR: account.dir } : {};
 }
 

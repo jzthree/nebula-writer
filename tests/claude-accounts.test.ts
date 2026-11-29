@@ -29,9 +29,12 @@ function installFakeClaude(): void {
     `const log = ${JSON.stringify(log)};`,
     `const LIMIT = ${JSON.stringify(LIMIT)};`,
     "const args = process.argv.slice(2);",
-    "const account = process.env.CLAUDE_CONFIG_DIR || 'default';",
+    // An API key run is billed to the key: "sk-spent" is a key whose credit is used up.
+    "const account = process.env.ANTHROPIC_API_KEY ? 'key:' + process.env.ANTHROPIC_API_KEY : process.env.CLAUDE_CONFIG_DIR || 'default';",
     "const resume = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null;",
-    "const limited = account === 'default';",
+    "const limited = account === 'default' || account === 'key:sk-spent';",
+    "const limitText = account === 'key:sk-spent' ? 'Your credit balance is too low to access the Anthropic API.' : LIMIT;",
+    "const answer = account.startsWith('key:') ? 'Answered on the API key.' : 'Answered on the team account.';",
     "const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
     "if (args.includes('--input-format')) {",
     "  fs.appendFileSync(log, JSON.stringify({ kind: 'agent', account, resume }) + '\\n');",
@@ -39,8 +42,8 @@ function installFakeClaude(): void {
     "  process.stdin.setEncoding('utf8');",
     "  process.stdin.on('data', (chunk) => { buffer += chunk; if (!buffer.includes('\\n')) return; buffer = '';",
     "    out({ type: 'system', subtype: 'init', session_id: limited ? 'sess-default' : 'sess-team' });",
-    "    if (limited) { out({ type: 'rate_limit_event' }); out({ type: 'result', subtype: 'success', is_error: true, result: LIMIT, session_id: 'sess-default' }); }",
-    "    else out({ type: 'result', subtype: 'success', is_error: false, result: 'Answered on the team account.', session_id: 'sess-team' });",
+    "    if (limited) { out({ type: 'rate_limit_event' }); out({ type: 'result', subtype: 'success', is_error: true, result: limitText, session_id: 'sess-default' }); }",
+    "    else out({ type: 'result', subtype: 'success', is_error: false, result: answer, session_id: 'sess-team' });",
     "  });",
     "  process.stdin.on('end', () => process.exit(0));",
     "} else {",
@@ -123,6 +126,32 @@ describe("Claude accounts (WRITER_CLAUDE_ACCOUNTS)", () => {
     expect(followUp.message).toContain("Answered on the team account.");
     expect(calls().slice(2)).toEqual([{ kind: "agent", account: team, resume: "sess-team" }]);
   }, 30_000);
+
+  it("runs on an API key (its Console organization's credit) when one is listed, and goes on when its credit is used up", async () => {
+    const key = join(dir, "team-api-key");
+    writeFileSync(key, "sk-team\n", { mode: 0o600 });
+    process.env.WRITER_CLAUDE_ACCOUNTS = `key:${key},default,${team}`;
+    const response = await proposeChanges(request);
+    expect(response.message).toContain("Answered on the API key.");
+    expect(response.claudeAccount).toBe("API key team-api-key");
+    expect(response.activity?.at(-1)?.summary).toBe("Ran on the Claude account API key team-api-key.");
+    expect(calls().map((call) => call.account)).toEqual(["key:sk-team"]);
+    expect(JSON.stringify(response)).not.toContain("sk-team");
+
+    resetClaudeAccounts();
+    writeFileSync(key, "sk-spent\n");
+    const spent = await proposeChanges(request);
+    expect(spent.message).toContain("Answered on the team account.");
+    expect(spent.activity?.at(-1)?.summary).toBe("Ran on the Claude account claude_team (API key team-api-key, default are at the usage limit).");
+    expect(calls().slice(1).map((call) => call.account)).toEqual(["key:sk-spent", "default", team]);
+  }, 30_000);
+
+  it("says plainly when the API key file cannot be read", async () => {
+    process.env.WRITER_CLAUDE_ACCOUNTS = `key:${join(dir, "missing-key")}`;
+    const response = await proposeChanges(request);
+    expect(response.message).toContain("API key file");
+    expect(calls()).toEqual([]);
+  });
 
   it("a sentence check that finds its account out of usage runs on the next one", async () => {
     process.env.WRITER_CLAUDE_ACCOUNTS = `default,${team}`;

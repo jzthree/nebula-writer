@@ -573,7 +573,7 @@ async function cliProvider(provider: CliProviderName, request: AiRequest, option
 
 /** Says in the reply's activity which Claude account ran it, when it was not the default login. */
 function withClaudeAccountNote(response: AiResponse, account: ClaudeAccount, movedFrom: ClaudeAccount[]): AiResponse {
-  if (!account.dir && !movedFrom.length) {
+  if (!account.dir && !account.keyFile && !movedFrom.length) {
     return response;
   }
   const why = movedFrom.length ? ` (${movedFrom.map((entry) => entry.label).join(", ")} ${movedFrom.length === 1 ? "is" : "are"} at the usage limit)` : "";
