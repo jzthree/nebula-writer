@@ -3,6 +3,8 @@
 
 :root {
   color-scheme: light dark;
+  /* Text and icons on a --blue fill: white on the light theme's blue, dark on the dark theme's lighter blue. */
+  --on-blue: #fff;
   --ink: #1f2328;
   --ink-soft: #3f464f;
   --muted: #59636e;
@@ -48,6 +50,7 @@
     --line-strong: #4d5664;
     --blue: #6ea8fe;
     --blue-soft: #1e2c45;
+    --on-blue: #0d1b2e;
     --accent-text: #9cc2ff;
     --accent-border: #2c4a7c;
     --green: #66c29a;
@@ -298,7 +301,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   border-radius: 8px;
   border: 0;
   background: var(--blue);
-  color: #fff;
+  color: var(--on-blue);
 }
 .wp-send.stop { background: var(--red); right: 109px; }
 /* While a turn runs, Stop, Queue, New agent and Send sit side by side, never on top of each other. */
@@ -395,7 +398,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   color: var(--ink-soft);
 }
 .wp-card-actions button:hover:not(:disabled), .wp-text-button:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-soft); }
-.wp-card-actions button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.wp-card-actions button.primary { background: var(--blue); border-color: var(--blue); color: var(--on-blue); }
 .wp-card-actions button.primary:hover:not(:disabled) { background: var(--accent-text); border-color: var(--accent-text); }
 .wp-card-actions button.quiet { margin-left: auto; padding: 4px 6px; }
 
@@ -607,7 +610,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   font-weight: 600;
   white-space: nowrap;
 }
-.wp-apply-all:hover:not(:disabled) { background: var(--blue); border-color: var(--blue); color: #fff; }
+.wp-apply-all:hover:not(:disabled) { background: var(--blue); border-color: var(--blue); color: var(--on-blue); }
 .wp-reply-apply-all { display: flex; justify-content: flex-end; }
 
 /* Tool-call trail inside a reply */
@@ -685,7 +688,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .wp-card-note { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--accent-border); background: var(--accent-bg, var(--surface-soft)); }
 .wp-card-note textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 12.5px; line-height: 1.4; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); resize: vertical; }
 .wp-card-note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.wp-card-note-actions .primary { margin-left: auto; padding: 4px 9px; border-radius: 6px; border: 1px solid var(--blue); background: var(--blue); color: #fff; font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; }
+.wp-card-note-actions .primary { margin-left: auto; padding: 4px 9px; border-radius: 6px; border: 1px solid var(--blue); background: var(--blue); color: var(--on-blue); font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; }
 .wp-card-note-actions .primary:disabled { opacity: 0.55; }
 .wp-card-actions button.active { border-color: var(--accent-border); background: var(--accent-bg, var(--surface-soft)); color: var(--accent-text); }
 
