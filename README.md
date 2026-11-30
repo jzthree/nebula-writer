@@ -73,6 +73,18 @@ not as strict a lockdown as Claude's. Messages sent during a turn queue for the
 next one (ACP has no mid-turn input). Writer's inline terminal runs only Codex
 and Claude.
 
+With more than one Antigravity login (account folders such as
+`~/.gemini_work`, set up the way [hop](https://github.com/jzthree/hop) sets them up: a
+`.hop-agy-account` marker and the default folder's conversations shared by
+link), a Full-access run whose account answers with its quota notice goes on
+with the next account in the same conversation, and the activity log names
+the account (`server/antigravity-accounts.ts`). Writer starts on the default
+login while it has room; past it, accounts hop marks to be used up first, then
+the one with the most room by hop's latest reading (`~/.hop2`), skipping any
+at its limit until it resets. An account folder runs as hop runs it:
+`agy --gemini_dir <folder>` in a sandbox that keeps agy from the keychain, so
+it uses the login kept in the folder.
+
 Use the activity button next to the provider picker to run a smoke test — it sends a small anchored revision request through the same path as real requests and reports whether the CLI returned a parseable, anchored suggestion.
 
 To prevent the sidecar from shelling out at all (the editor still works for import, review, and export):
@@ -90,6 +102,8 @@ WRITER_ALLOW_CLI=0 npm run sidecar
 | `WRITER_CODEX_PATH` | `codex` on `PATH` | Specific Codex CLI executable |
 | `WRITER_CLAUDE_PATH` | `claude` on `PATH` | Specific Claude Code executable |
 | `WRITER_ANTIGRAVITY_PATH` | `agy` on `PATH` | Specific Antigravity CLI executable |
+| `WRITER_ANTIGRAVITY_ACCOUNTS` | the accounts hop tracks | Antigravity logins a Full-access run may use, comma separated: `default` (`~/.gemini`) and account folders. `default` alone turns account switching off. |
+| `WRITER_HOP_HOME` | `~/.hop2` | Where hop keeps its account readings and rotation settings, which Writer reads (never writes) to choose an account. `off` ignores hop. |
 | `WRITER_CLI_TIMEOUT_MS` | unset (no timeout) | Optional cap on one provider request, in milliseconds (minimum 100). By default a request runs until it finishes or you press Stop; the UI shows what the CLI is doing and how long it has been running. |
 | `WRITER_ALLOW_CLI` | `1` | Set `0` to lock out local CLI execution |
 | `WRITER_TOOL_ACCESS` | `full` | Default tool access for AI requests when a client does not choose: `full` (everything the CLI has), `read` (web + read-only files), `document` (Writer's tools only). |

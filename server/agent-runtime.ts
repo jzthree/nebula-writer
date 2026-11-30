@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { cliTimeoutMs, formatCliTimeout, resolveCliCommand, type CliProviderName } from "./cli-runtime";
 import type { AiToolAccess } from "../src/shared";
 import { execViaGateway, gatewayAvailable } from "./gateway-client";
+import type { AntigravityAccount } from "./antigravity-accounts";
 import { runAcpTurn } from "./acp-runtime";
 
 /**
@@ -89,6 +90,8 @@ export interface AgentTurnOptions {
   onEvent?: (event: AgentEvent) => void;
   /** Client run id: a steerable turn (Claude) registers under it for POST /api/ai/steer. */
   runId?: string | null;
+  /** Antigravity: the account to run as (antigravity-accounts.ts); unset, the default login. */
+  antigravityAccount?: AntigravityAccount | null;
 }
 
 export interface AgentTurnResult {

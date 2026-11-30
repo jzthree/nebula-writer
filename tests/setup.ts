@@ -36,3 +36,6 @@ process.env.WRITER_SENTENCE_VETTING ??= "off";
 // Prompts must not depend on whether this machine has the style skill
 // installed; the writing-style tests point at their own fixture.
 process.env.WRITER_STYLE_SKILL_DIR ??= "off";
+
+// Fake agents run as the default login only: the developer's hop accounts (~/.hop2) stay out of the suite.
+process.env.WRITER_HOP_HOME ??= "off";

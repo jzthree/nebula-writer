@@ -20,6 +20,7 @@
 import { spawn } from "node:child_process";
 import type { AiToolAccess } from "../src/shared";
 import type { AgentEvent, AgentTurnOptions, AgentTurnResult } from "./agent-runtime";
+import { antigravityLaunch } from "./antigravity-accounts";
 import { getProviderCatalog } from "./model-catalog";
 
 const KILL_GRACE_MS = 1_000;
@@ -136,7 +137,9 @@ export async function runAcpTurn(options: AgentTurnOptions, command: string, mcp
   helpers: { summarize: (toolName: string, input: unknown) => string; toolName: (name: string) => string; childEnv: NodeJS.ProcessEnv }): Promise<AgentTurnResult> {
   const toolAccess = options.toolAccess ?? "document";
   const onEvent = options.onEvent ?? (() => undefined);
-  const child = spawn(command, ["acp", ...antigravityDataDirArgs(toolAccess)], { cwd: options.workspaceDir, stdio: ["pipe", "pipe", "pipe"], env: { ...helpers.childEnv, ...options.env } });
+  // An account other than the default login runs as hop runs it (antigravity-accounts.ts).
+  const launch = antigravityLaunch(options.antigravityAccount, command);
+  const child = spawn(launch.file, [...launch.args, "acp", ...antigravityDataDirArgs(toolAccess)], { cwd: options.workspaceDir, stdio: ["pipe", "pipe", "pipe"], env: { ...helpers.childEnv, ...options.env } });
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   let nextId = 0;
   let stderr = "";

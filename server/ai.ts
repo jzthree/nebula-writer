@@ -22,6 +22,7 @@ import { codexServiceTier, codexServiceTierArg, modelCliArgs } from "./model-cat
 import { writingStyleLines } from "./writing-style";
 import { cliSentenceVetter, describeObjections, unresolvedNote, vetEdits, vettingEnabled, type SentenceVetter, type VettingCliRunner } from "./sentence-vetting";
 import { ClaudeStreamParser, CodexStreamParser, runAgentTurn, type AgentEvent } from "./agent-runtime";
+import { onAntigravityAccounts, type AntigravityAccount } from "./antigravity-accounts";
 import { broadcastAiProgress } from "./realtime";
 import { containsAnchoredText, documentImageLabel, isImageCandidate, isTableCandidate, normalizeConfidence, normalizeWhitespace, replacementRequiresAuthorConfirmation, validateImageCandidate, validateTableCandidate } from "./suggestion-validation";
 import { documentTableLabel, gridForPrompt } from "../src/tables";
@@ -666,7 +667,7 @@ async function agenticCliProvider(provider: CliProviderName, request: AiRequest,
     throwIfAborted(provider, options.signal);
     setAiProgress(provider, `The ${providerLabel(provider)} agent is starting`, undefined, request.requestedBy ?? null);
     const toolAccess = resolveToolAccess(request);
-    const runTurn = (sessionId: string | null) => runAgentTurn({
+    const runTurnAs = (sessionId: string | null, antigravityAccount: AntigravityAccount | null) => runAgentTurn({
       provider,
       prompt: buildAgentTaskPrompt({ ...request, toolAccess, ...(sessionId ? {} : { agentSessionId: null }) }, run, sessionId ? conversationStore().threadDecisions(sessionId) : null),
       runUrl: agentRunUrl(run.id),
@@ -677,11 +678,24 @@ async function agenticCliProvider(provider: CliProviderName, request: AiRequest,
       modelOptions: request.modelOptions ?? null,
       signal: options.signal,
       runId: options.runId ?? null,
+      antigravityAccount,
       onEvent: (event) => {
         recordActivity(run, event);
         applyAgentProgress(provider, request, event);
       }
     });
+    // Antigravity goes on with another account when the one it is on is out of quota (antigravity-accounts.ts).
+    const runTurn = async (sessionId: string | null) => provider === "antigravity"
+      ? (await onAntigravityAccounts({
+        model: request.modelOptions?.model?.trim() || null,
+        toolAccess,
+        canSwitch: () => !run.staged.length && !options.signal?.aborted,
+        onNote: (note) => {
+          recordAgentActivity(run, { kind: "status", summary: note });
+          setAiProgress(provider, note, undefined, request.requestedBy ?? null);
+        }
+      }, (account, session) => runTurnAs(session, account), sessionId)).result
+      : runTurnAs(sessionId, null);
     let result: Awaited<ReturnType<typeof runAgentTurn>>;
     const resumeId = request.agentSessionId ?? null;
     try {
