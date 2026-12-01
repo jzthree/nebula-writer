@@ -102,6 +102,7 @@ WRITER_ALLOW_CLI=0 npm run sidecar
 | `WRITER_CODEX_PATH` | `codex` on `PATH` | Specific Codex CLI executable |
 | `WRITER_CLAUDE_PATH` | `claude` on `PATH` | Specific Claude Code executable |
 | `WRITER_ANTIGRAVITY_PATH` | `agy` on `PATH` | Specific Antigravity CLI executable |
+| `WRITER_CLAUDE_ACCOUNTS` | `default,hop` | Claude logins Writer's Claude runs may use, comma separated: `default` (`~/.claude`), `hop` (the Claude accounts hop tracks, less those left out of its rotation), a signed-in Claude config folder, or `key:<file>` to run on the Anthropic API key in that file (billed to its Console organization's API credit, e.g. a Team plan's Agent SDK credit). A run Claude stops at its usage limit goes on with the next account that has room, with the conversation's transcript copied there (`server/claude-accounts.ts`). `default` alone turns switching off. |
 | `WRITER_ANTIGRAVITY_ACCOUNTS` | the accounts hop tracks | Antigravity logins a Full-access run may use, comma separated: `default` (`~/.gemini`) and account folders. `default` alone turns account switching off. |
 | `WRITER_HOP_HOME` | `~/.hop2` | Where hop keeps its account readings and rotation settings, which Writer reads (never writes) to choose an account. `off` ignores hop. |
 | `WRITER_CLI_TIMEOUT_MS` | unset (no timeout) | Optional cap on one provider request, in milliseconds (minimum 100). By default a request runs until it finishes or you press Stop; the UI shows what the CLI is doing and how long it has been running. |

@@ -23,7 +23,7 @@ import { writingStyleLines } from "./writing-style";
 import { cliSentenceVetter, describeObjections, unresolvedNote, vetEdits, vettingEnabled, type SentenceVetter, type VettingCliRunner } from "./sentence-vetting";
 import { ClaudeStreamParser, CodexStreamParser, runAgentTurn, type AgentEvent } from "./agent-runtime";
 import { onAntigravityAccounts, type AntigravityAccount } from "./antigravity-accounts";
-import { claudeAccountEnv, isClaudeLimitText, onClaudeAccounts, rememberClaudeSession, type ClaudeAccount } from "./claude-accounts";
+import { claudeAccountEnv, isClaudeLimitText, onClaudeAccounts, type ClaudeAccount } from "./claude-accounts";
 import { broadcastAiProgress } from "./realtime";
 import { containsAnchoredText, documentImageLabel, isImageCandidate, isTableCandidate, normalizeConfidence, normalizeWhitespace, replacementRequiresAuthorConfirmation, validateImageCandidate, validateTableCandidate } from "./suggestion-validation";
 import { documentTableLabel, gridForPrompt } from "../src/tables";
@@ -560,23 +560,31 @@ async function cliProvider(provider: CliProviderName, request: AiRequest, option
   if (provider !== "claude") {
     return cliProviderOnce(provider, request, options);
   }
-  // Claude runs on the first configured account with room (WRITER_CLAUDE_ACCOUNTS,
-  // server/claude-accounts.ts) and moves on to the next when one is out of usage.
-  const { outcome, account, movedFrom } = await onClaudeAccounts(
+  // Claude runs on the first account with room (server/claude-accounts.ts) and
+  // moves on to the next, conversation and all, when one is out of usage.
+  const { outcome, account, movedFrom, waiting } = await onClaudeAccounts(
     request.agentSessionId ?? null,
     (sessionId) => cliProviderOnce(provider, { ...request, agentSessionId: sessionId }, options),
-    (response) => !response.suggestions.length && /could not complete this request/i.test(response.message) && isClaudeLimitText(response.message)
+    (response) => !response.suggestions.length && /could not complete this request/i.test(response.message) && isClaudeLimitText(response.message),
+    { model: request.modelOptions?.model?.trim() || null }
   );
-  rememberClaudeSession(outcome.agentSessionId, account);
-  return withClaudeAccountNote(outcome, account, movedFrom);
+  return withClaudeAccountNote(outcome, account, movedFrom, waiting);
 }
 
-/** Says in the reply's activity which Claude account ran it, when it was not the default login. */
-function withClaudeAccountNote(response: AiResponse, account: ClaudeAccount, movedFrom: ClaudeAccount[]): AiResponse {
+/** Says in the reply's activity which Claude account ran it, when it was not the default login, and why. */
+function withClaudeAccountNote(response: AiResponse, account: ClaudeAccount, movedFrom: ClaudeAccount[], waiting: Array<{ account: ClaudeAccount; until: number | null }> = []): AiResponse {
   if (!account.dir && !account.keyFile && !movedFrom.length) {
     return response;
   }
-  const why = movedFrom.length ? ` (${movedFrom.map((entry) => entry.label).join(", ")} ${movedFrom.length === 1 ? "is" : "are"} at the usage limit)` : "";
+  const reasons: string[] = [];
+  if (movedFrom.length) {
+    reasons.push(`${movedFrom.map((entry) => entry.label).join(", ")} ${movedFrom.length === 1 ? "is" : "are"} at the usage limit`);
+  }
+  for (const { account: skipped, until } of waiting) {
+    if (movedFrom.some((entry) => entry.label === skipped.label) || skipped.label === account.label) continue;
+    reasons.push(`${skipped.label} is at its usage limit${until ? ` until ${new Date(until).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : ""}`);
+  }
+  const why = reasons.length ? ` (${reasons.join("; ")})` : "";
   return { ...response, claudeAccount: account.label, activity: [...(response.activity ?? []), { at: new Date().toISOString(), kind: "status", summary: `Ran on the Claude account ${account.label}${why}.` }] };
 }
 
@@ -1914,7 +1922,7 @@ export function vettingCliRunner(provider: string): VettingCliRunner | null {
           throw new Error(parsed.result);
         }
         return typeof parsed.result === "string" ? parsed.result : output;
-      }, () => false);
+      }, () => false, { model: sameProvider ? modelOptions?.model?.trim() || null : null });
       return outcome;
     }
     const dir = mkdtempSync(join(tmpdir(), "nebula-writer-vet-"));
