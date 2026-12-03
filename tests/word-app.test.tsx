@@ -30,7 +30,7 @@ const ORIGINAL = "Chromatin accessibility is actually a very important determina
 const REPLACEMENT = "Chromatin accessibility is a key determinant of gene regulation, and many studies have examined it.";
 
 // Detached runs a reopened pane picks up: run id → the result the sidecar holds.
-const runs = vi.hoisted(() => ({ results: new Map<string, unknown>(), Gone: class RunGoneError extends Error {}, stopped: new Map<string, () => void>() }));
+const runs = vi.hoisted(() => ({ results: new Map<string, unknown>(), Gone: class RunGoneError extends Error {}, stopped: new Map<string, () => void>(), held: [] as Array<() => void> }));
 
 // The saved conversation: the real store, in memory, behind the client calls.
 const sessionFetch = vi.hoisted(() => ({ hold: false, release: null as null | ((payload: unknown) => void), onUpdated: null as null | (() => void), onProgress: null as null | ((progress: unknown, queue: unknown[]) => void) }));
@@ -126,6 +126,18 @@ vi.mock("../src/word/writerClient", () => ({
         session: { id: "word-session" },
         sessionReused: false
       } as unknown as Awaited<ReturnType<typeof import("../src/word/writerClient").requestWordSuggestions>>;
+    }
+    if (request.instruction.startsWith("Held")) {
+      // Runs until the test lets it end.
+      await new Promise<void>((resolve) => runs.held.push(resolve));
+      if (request.instruction.startsWith("HeldUndelivered:")) {
+        // Its agent never read what was sent into it: the messages come back.
+        return {
+          ai: { message: "Done.", provider: request.provider, suggestions: [], undeliveredSteers: captured.steers.filter((steer) => steer.runId === request.runId).map((steer) => steer.text) },
+          session: { id: "session-1", name: "doc", revision: 1, pendingSuggestions: 0 },
+          sessionReused: true
+        } as unknown as Awaited<ReturnType<typeof import("../src/word/writerClient").requestWordSuggestions>>;
+      }
     }
     if (request.instruction.startsWith("Slow:")) {
       // A request that takes a while, so a second message can be typed meanwhile.
@@ -289,6 +301,7 @@ beforeEach(async () => {
   captured.stops = [];
   runs.results.clear();
   runs.stopped.clear();
+  runs.held.length = 0;
   captured.steerOk = true;
   captured.imageUploads = [];
   captured.contextPushes = [];
@@ -921,7 +934,7 @@ describe("Word task pane", () => {
     await waitFor(() => expect(screen.getByLabelText("Stop the request")).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText("Instruction for Writer"), { target: { value: "after this, do the next page" } });
     fireEvent.click(screen.getByLabelText("Queue for after this turn (⇧⌘↩)"));
-    expect(screen.getByText(/Queued: "after this, do the next page"/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Queued: "after this, do the next page"/)).toBeInTheDocument());
     expect(captured.steers).toHaveLength(0);
     fireEvent.click(screen.getByText("Send now"));
     await waitFor(() => expect(captured.steers).toHaveLength(1));
@@ -941,6 +954,67 @@ describe("Word task pane", () => {
     await waitFor(() => expect(captured.requests.length).toBe(2));
     expect(captured.requests[1].instruction).toBe("urgent follow-up");
     await waitFor(() => expect(screen.getByText("Stopped.")).toBeInTheDocument());
+  });
+
+  it("a queued message goes with the passage selected when it was written, not the one selected when it goes out", async () => {
+    captured.steerOk = false;
+    await renderPane();
+    send("Held: first request");
+    await waitFor(() => expect(runs.held).toHaveLength(1));
+    mock.selectText(ORIGINAL);
+    send("is this accurate?");
+    await waitFor(() => expect(screen.getByText(/Queued: "is this accurate\?" · on “Chromatin accessibility is actually/)).toBeInTheDocument());
+    // The author moves on before the turn ends.
+    mock.setSelection(0);
+    runs.held.shift()?.();
+    await waitFor(() => expect(captured.requests.length).toBe(2));
+    expect(captured.requests[1]).toMatchObject({ instruction: "is this accurate?", mode: "selection", selection: { text: ORIGINAL } });
+    expect(captured.requests[1].documentText.slice(captured.requests[1].selection!.from, captured.requests[1].selection!.to)).toBe(ORIGINAL);
+  });
+
+  it("Queue holds the selected passage with the message", async () => {
+    await renderPane();
+    send("Held: first request");
+    await waitFor(() => expect(runs.held).toHaveLength(1));
+    mock.selectText(ORIGINAL);
+    fireEvent.change(screen.getByLabelText("Instruction for Writer"), { target: { value: "shorten this" } });
+    fireEvent.click(screen.getByLabelText("Queue for after this turn (⇧⌘↩)"));
+    await waitFor(() => expect(screen.getByText(/Queued: "shorten this" · on “Chromatin/)).toBeInTheDocument());
+    mock.setSelection(0);
+    runs.held.shift()?.();
+    await waitFor(() => expect(captured.requests.length).toBe(2));
+    expect(captured.requests[1]).toMatchObject({ instruction: "shorten this", selection: { text: ORIGINAL } });
+  });
+
+  it("messages queued about different passages go out as one turn, each keeping its passage", async () => {
+    captured.steerOk = false;
+    await renderPane();
+    send("Held: first request");
+    await waitFor(() => expect(runs.held).toHaveLength(1));
+    mock.selectText(ORIGINAL);
+    send("shorten this");
+    await waitFor(() => expect(screen.getByText(/Queued: "shorten this"/)).toBeInTheDocument());
+    const other = "Our central hypothesis is that transient accessibility states precede lineage commitment.";
+    mock.selectText(other);
+    send("is this testable?");
+    await waitFor(() => expect(screen.getByText(/is this testable\?" · on “Our central hypothesis/)).toBeInTheDocument());
+    runs.held.shift()?.();
+    await waitFor(() => expect(captured.requests.length).toBe(2));
+    expect(captured.requests[1].instruction).toMatch(/^shorten this\n\(This part is about the passage the user had selected when writing it, characters [\d,]+-[\d,]+ of the document then:\)\n<<<selection\nChromatin accessibility is actually[^]*\n>>>\n\nis this testable\?$/);
+    expect(captured.requests[1].selection?.text).toBe(other);
+  });
+
+  it("a message sent into a turn that never read it goes out next with the passage it was about", async () => {
+    await renderPane();
+    send("HeldUndelivered: first request");
+    await waitFor(() => expect(runs.held).toHaveLength(1));
+    mock.selectText(ORIGINAL);
+    send("is this accurate?");
+    await waitFor(() => expect(captured.steers).toHaveLength(1));
+    mock.setSelection(0);
+    runs.held.shift()?.();
+    await waitFor(() => expect(captured.requests.length).toBe(2));
+    expect(captured.requests[1]).toMatchObject({ instruction: "is this accurate?", selection: { text: ORIGINAL } });
   });
 
   it("sends a message the running turn never received as the next turn", async () => {

@@ -68,8 +68,8 @@ import { DownloadableImage, imageFileName } from "./imageDownload";
 import { isLocalAiProvider, LOCAL_AI_PROVIDER_INFO, LOCAL_AI_PROVIDERS, providerName } from "./providers";
 import { ConversationSync, type ConversationState } from "./conversationSync";
 import { markedSides, renderMarked } from "./emphasisView";
-import { applySuggestion, centerEditorRange, centerSuggestionTarget, editorEmphasisSpans, findSuggestionMatch, findSuggestionRange, findTextRange, getSelectionContext, replacementEmphasis, leadingAnchorContext, materializeSourceTrackedChanges, normalizeText, primeSuggestionRangeCache, readEditorTables, replacementToContent, revertImageSuggestion, revertTableSuggestion, selectSuggestionTarget, suggestionsFromSuggestionMarks, trailingAnchorContext } from "./editorOps";
-import { selectionExcerpt, steerMessageBody } from "./steerMessage";
+import { applySuggestion, centerEditorRange, centerSuggestionTarget, editorEmphasisSpans, findSuggestionMatch, findSuggestionRange, findTextRange, getSelectionContext, anchorEditorSelection, replacementEmphasis, leadingAnchorContext, materializeSourceTrackedChanges, normalizeText, primeSuggestionRangeCache, readEditorTables, replacementToContent, revertImageSuggestion, revertTableSuggestion, selectSuggestionTarget, suggestionsFromSuggestionMarks, trailingAnchorContext } from "./editorOps";
+import { joinHeldMessages, selectionExcerpt, steerMessageBody, type HeldMessage } from "./steerMessage";
 import { addReviewTrace, clearReviewHighlight, removeReviewTrace, ReviewHighlight, setReviewHighlight, setReviewTraces, type ReviewTrace } from "./reviewHighlight";
 import { setSourceRevisionHighlight, SourceRevisionHighlight, type SourceRevisionMark } from "./sourceRevisionHighlight";
 import { HeadingEnter } from "./headingEnter";
@@ -623,8 +623,8 @@ export function App() {
   // A note typed on a review card: the next request is about that one suggestion.
   const [discussing, setDiscussing] = useState<{ id: string; note: string } | null>(null);
   // A message sent while an AI request runs waits here and goes out when it ends.
-  const [queuedInstruction, setQueuedInstruction] = useState<{ text: string; focus: AiRequestFocus | null } | null>(null);
-  const queuedInstructionRef = useRef<{ text: string; focus: AiRequestFocus | null } | null>(null);
+  const [queuedInstruction, setQueuedInstruction] = useState<HeldMessage | null>(null);
+  const queuedInstructionRef = useRef<HeldMessage | null>(null);
   const setToolAccess = useCallback((next: AiToolAccess) => {
     setToolAccessState(next);
     try {
@@ -1025,7 +1025,8 @@ export function App() {
   const routineNameInputRef = useRef<HTMLInputElement | null>(null);
   const aiRequestInFlightRef = useRef(false);
   /** The in-flight request's run id and which sidecar runs it (mid-turn steering addresses it). */
-  const aiRunRef = useRef<{ runId: string; local: boolean; selection: SelectionContext | null } | null>(null);
+  // steered: messages sent into the run, by the text the sidecar holds (one it never delivered comes back as that text).
+  const aiRunRef = useRef<{ runId: string; local: boolean; selection: SelectionContext | null; steered: Map<string, HeldMessage> } | null>(null);
   const aiAbortControllerRef = useRef<AbortController | null>(null);
   const aiRequestSeqRef = useRef(0);
   const messageListRef = useRef<HTMLDivElement | null>(null);
@@ -4356,7 +4357,7 @@ export function App() {
     }
   }
 
-  async function handleSend(overrides: { instruction?: string; focus?: AiRequestFocus | null } = {}) {
+  async function handleSend(overrides: { instruction?: string; focus?: AiRequestFocus | null; selection?: SelectionContext | null } = {}) {
     const trimmedInstruction = (overrides.instruction ?? instruction).trim();
     const requestFocus = overrides.focus ?? null;
     if (!editor || !trimmedInstruction) {
@@ -4368,11 +4369,13 @@ export function App() {
       if (overrides.instruction === undefined) {
         setInstruction("");
       }
-      if (!(await steerRunningAi(trimmedInstruction, requestFocus)) && aiRequestInFlightRef.current) {
-        queueInstruction(trimmedInstruction, requestFocus);
+      // The message is about what is selected as it is written, whenever it goes out.
+      const selectionNow = overrides.selection !== undefined ? overrides.selection : scope === "selection" ? selection : null;
+      if (!(await steerRunningAi(trimmedInstruction, requestFocus, selectionNow)) && aiRequestInFlightRef.current) {
+        queueInstruction(trimmedInstruction, requestFocus, selectionNow);
         appendMessage("system", "This turn can't take new input right now — your message is queued and goes out when it finishes.");
       } else if (!aiRequestInFlightRef.current && !queuedInstructionRef.current) {
-        void handleSend({ instruction: trimmedInstruction, focus: requestFocus });
+        void handleSend({ instruction: trimmedInstruction, focus: requestFocus, selection: selectionNow });
       }
       return;
     }
@@ -4390,15 +4393,17 @@ export function App() {
         : "Local CLI execution is locked for this sidecar. Restart without WRITER_ALLOW_CLI=0, or set WRITER_ALLOW_CLI=1.");
       return;
     }
-    const activeScope = scope === "selection" && selection ? "selection" : "global";
     const currentDocumentText = plainText();
+    // A queued message goes with the passage it was written about, found in the document as it reads now.
+    const activeSelection = overrides.selection !== undefined ? (editor ? anchorEditorSelection(editor, overrides.selection) : overrides.selection) : scope === "selection" ? selection : null;
+    const activeScope = activeSelection ? "selection" : "global";
     const controller = new AbortController();
     const requestId = aiRequestSeqRef.current + 1;
     aiRequestSeqRef.current = requestId;
     aiAbortControllerRef.current = controller;
     aiRequestInFlightRef.current = true;
     const runId = newAiRunId();
-    aiRunRef.current = { runId, local: localAiActiveRef.current, selection: activeScope === "selection" ? selection : null };
+    aiRunRef.current = { runId, local: localAiActiveRef.current, selection: activeSelection, steered: new Map() };
     setBusy("Asking AI");
     setError(null);
     setEmptyAiResult(null);
@@ -4427,7 +4432,7 @@ export function App() {
         documentEmphasis: editor ? editorEmphasisSpans(editor) : [],
         documentTables: readEditorTables(editor),
         maxSuggestions,
-        selection: activeScope === "selection" ? selection : null,
+        selection: activeSelection,
         requestedBy: collabSession.user.name,
         docId: docId ?? undefined,
         attachments: requestAttachments.length ? requestAttachments : undefined,
@@ -4454,8 +4459,12 @@ export function App() {
         }
       }
       if (response.undeliveredSteers?.length) {
-        // Sent during the run but no session could take them: they become the next turn.
-        queueInstruction(response.undeliveredSteers.join("\n\n"), null);
+        // Sent during the run but no session could take them: they become the next turn, each with the passage it was about.
+        const run = aiRunRef.current?.runId === runId ? aiRunRef.current : null;
+        for (const body of response.undeliveredSteers) {
+          const sent = run?.steered.get(body);
+          queueInstruction(sent?.text ?? body, sent?.focus ?? null, sent ? sent.selection : activeSelection);
+        }
       }
       receiveAiResponse(response, {
         instruction: trimmedInstruction,
@@ -4487,31 +4496,32 @@ export function App() {
         if (next) {
           queuedInstructionRef.current = null;
           setQueuedInstruction(null);
-          void handleSend({ instruction: next.text, focus: next.focus });
+          void handleSend({ instruction: next.text, focus: next.focus, selection: next.selection });
         }
       }
     }
   }
 
-  function queueInstruction(text: string, focus: AiRequestFocus | null) {
+  /** Hold a message for the next turn, with the passage selected when it was written. */
+  function queueInstruction(text: string, focus: AiRequestFocus | null, selectionWritten: SelectionContext | null) {
     // A further message joins what already waits instead of replacing it.
-    const earlier = queuedInstructionRef.current;
-    queuedInstructionRef.current = earlier ? { text: `${earlier.text}\n\n${text}`, focus: focus ?? earlier.focus } : { text, focus };
+    queuedInstructionRef.current = joinHeldMessages(queuedInstructionRef.current, { text, focus, selection: selectionWritten });
     setQueuedInstruction(queuedInstructionRef.current);
   }
 
   /** Deliver a message into the running turn; true when the AI took it. */
-  async function steerRunningAi(text: string, focus: AiRequestFocus | null): Promise<boolean> {
+  async function steerRunningAi(text: string, focus: AiRequestFocus | null, selectionWritten: SelectionContext | null): Promise<boolean> {
     const run = aiRunRef.current;
     if (!run) {
       return false;
     }
-    const selectionNow = scope === "selection" ? selection : null;
-    const result = await steerAiRun(run.runId, steerMessageBody(text, focus, selectionNow, run.selection), run.local ? "local" : "sidecar");
+    const body = steerMessageBody(text, focus, selectionWritten, run.selection);
+    const result = await steerAiRun(run.runId, body, run.local ? "local" : "sidecar");
     if (!result.ok || aiRunRef.current?.runId !== run.runId) {
       return false;
     }
-    const excerpt = selectionExcerpt(selectionNow);
+    run.steered.set(body, { text, focus, selection: selectionWritten });
+    const excerpt = selectionExcerpt(selectionWritten);
     appendMessage("user", `${text}\n(sent into the running turn${excerpt ? `, about the selection “${excerpt}”` : ""} — the AI takes it into account in this reply)`);
     return true;
   }
@@ -4524,7 +4534,7 @@ export function App() {
     }
     setInstruction("");
     if (aiRequestInFlightRef.current) {
-      queueInstruction(typed, null);
+      queueInstruction(typed, null, scope === "selection" ? selection : null);
     } else {
       void handleSend({ instruction: typed });
     }
@@ -4536,7 +4546,7 @@ export function App() {
     if (!next) {
       return;
     }
-    if (aiRequestInFlightRef.current && await steerRunningAi(next.text, next.focus)) {
+    if (aiRequestInFlightRef.current && await steerRunningAi(next.text, next.focus, next.selection)) {
       if (queuedInstructionRef.current === next) {
         queuedInstructionRef.current = null;
         setQueuedInstruction(null);
@@ -4549,7 +4559,7 @@ export function App() {
     }
     queuedInstructionRef.current = null;
     setQueuedInstruction(null);
-    void handleSend({ instruction: next.text, focus: next.focus });
+    void handleSend({ instruction: next.text, focus: next.focus, selection: next.selection });
   }
 
   function handleInterruptAi() {
@@ -6996,6 +7006,7 @@ export function App() {
               <div className="cap-chip-row">
                 <span className="cap-chip queued-chip" title="Sent automatically when the current request finishes">
                   Queued: "{queuedInstruction.text.length > 80 ? `${queuedInstruction.text.slice(0, 77)}…` : queuedInstruction.text}"
+                  {queuedInstruction.selection ? ` · on “${selectionExcerpt(queuedInstruction.selection, 60)}”` : null}
                   <button type="button" onClick={() => void sendQueuedNow()} title="Send it into the running turn now">Send now</button>
                   <button
                     type="button"

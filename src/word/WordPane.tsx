@@ -188,7 +188,8 @@ export interface WordPaneProps {
   /** A note typed on a card about that change: the reply revises the suggestion. */
   onDiscuss: (suggestion: AiSuggestion, note: string) => void;
   /** A message typed while a request runs, waiting to go out when it ends. */
-  queued: { text: string } | null;
+  /** The message waiting for the turn to end, and the passage it goes with. */
+  queued: { text: string; passage: string | null } | null;
   onSendQueuedNow: () => void;
   /** While a request runs: hold the typed message for the next turn instead of sending it into this one. */
   onQueue: () => void;
@@ -483,7 +484,7 @@ function WordPaneBody(props: WordPaneProps) {
         ) : null}
         {props.queued ? (
           <div className="wp-queued" role="status">
-            <span className="wp-queued-text">Queued: "{props.queued.text}"</span>
+            <span className="wp-queued-text" title={props.queued.passage ? `Goes with the passage selected when you wrote it: “${props.queued.passage}”` : undefined}>Queued: "{props.queued.text}"{props.queued.passage ? <> · on “{props.queued.passage}”</> : null}</span>
             <button type="button" className="wp-text-button" onClick={props.onSendQueuedNow} title="Send it into the running turn now">Send now</button>
             <button type="button" className="wp-icon-button tiny" onClick={props.onCancelQueued} aria-label="Discard the queued message" title="Discard"><X size={12} aria-hidden="true" /></button>
           </div>

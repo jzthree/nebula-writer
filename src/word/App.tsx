@@ -25,6 +25,7 @@ import {
   describePages,
   excerpt,
   nearestHeading,
+  paragraphAtOffset,
   resolveScope,
   updateFocusTrail,
   wordCount,
@@ -47,7 +48,7 @@ import {
   waitForWordHost,
   type WordCapabilities, applyTableEdit, rejectTrackedRevisions, commentInlinePicture, deletePicture, insertPicture, readInlinePictureBase64, replaceInlinePicture, selectInlinePicture, selectTable } from "./hostBridge";
 import { findEditTarget } from "../tables";
-import { selectionExcerpt, steerMessageBody } from "../steerMessage";
+import { anchorSelection, joinHeldMessages, selectionExcerpt, steerMessageBody, type HeldMessage } from "../steerMessage";
 import { revertSuggestionOf } from "../revertSuggestion";
 import {
   appendSessionChat,
@@ -163,20 +164,26 @@ interface PaneRun {
   scope: string | null;
   /** Started while another ran: its own CLI session, not the document's. */
   parallel: boolean;
+  /** Messages sent into it, by the text the sidecar holds: one it never delivered comes back as that text. */
+  steered: Map<string, HeldMessage>;
 }
 
-/** A message waiting for a run to end (null: for no run in particular). */
-interface QueuedMessage {
-  text: string;
-  focus: AiRequestFocus | null;
+/** A message waiting for a run to end (null: for no run in particular), with the passage selected when it was written. */
+interface QueuedMessage extends HeldMessage {
   afterRunId: string | null;
 }
 
 const QUEUED_NOTICE = "This turn can't take new input right now — your message is queued and goes out when it finishes.";
 
-/** A further message for the queue joins what already waits there instead of replacing it. */
-function joinQueued(earlier: QueuedMessage | null, next: QueuedMessage): QueuedMessage {
-  return earlier ? { text: `${earlier.text}\n\n${next.text}`, focus: next.focus ?? earlier.focus, afterRunId: next.afterRunId } : next;
+/**
+ * The focus a message goes out with when it was written about `selection`
+ * (a queued one): that passage, with the caret at its start.
+ */
+function focusOnPassage(live: WordFocusState | null, selection: SelectionContext | null, snap: WordDocumentSnapshot): WordFocusState {
+  const base: WordFocusState = live ?? { selection: null, cursorOffset: 0, cursorParagraphIndex: null, viewport: null, capturedAt: snap.capturedAt, stale: false };
+  return selection
+    ? { ...base, selection, cursorOffset: selection.from, cursorParagraphIndex: paragraphAtOffset(snap.paragraphs, selection.from)?.index ?? null }
+    : { ...base, selection: null };
 }
 
 interface AskOverrides {
@@ -184,6 +191,8 @@ interface AskOverrides {
   focus?: AiRequestFocus | null;
   /** The running reply to send it into; null starts a new agent; undefined = the default (into the running reply). */
   into?: string | null;
+  /** The passage it was written about (a queued message's); undefined = what is selected as it goes out. */
+  selection?: SelectionContext | null;
 }
 
 function clipText(text: string, max: number): string {
@@ -1119,15 +1128,19 @@ export function App() {
     const next = queuedRef.current;
     if (next && (!next.afterRunId || next.afterRunId === run.runId || !runsRef.current.has(next.afterRunId))) {
       clearQueue();
-      void askRef.current?.({ instruction: next.text, focus: next.focus, into: null });
+      void askRef.current?.({ instruction: next.text, focus: next.focus, selection: next.selection, into: null });
     }
   };
 
   /** Take a finished run's result into the pane: its suggestions, the reply, the CLI session. */
   const applyRunResponse = useCallback((response: WordLiveSuggestionResponse, run: { turnId: string; provider: LocalAiProviderName; engine: string; sessionKey: string; runId?: string; parallel?: boolean }): { fresh: AiSuggestion[]; replyText: string } => {
     if (response.ai.undeliveredSteers?.length) {
-      // Sent during the run but no session could take them: they become the next turn.
-      queuedRef.current = joinQueued(queuedRef.current, { text: response.ai.undeliveredSteers.join("\n\n"), focus: null, afterRunId: run.runId ?? null });
+      // Sent during the run but no session could take them: they become the next turn, each with the passage it was about.
+      const steered = run.runId ? runsRef.current.get(run.runId)?.steered : undefined;
+      for (const body of response.ai.undeliveredSteers) {
+        const sent = steered?.get(body) ?? { text: body, focus: null, selection: focusRef.current?.selection ?? null };
+        queuedRef.current = joinHeldMessages(queuedRef.current, { ...sent, afterRunId: run.runId ?? null });
+      }
       setQueued(queuedRef.current);
     }
     sessionIdRef.current = response.session?.id ?? sessionIdRef.current;
@@ -1166,7 +1179,7 @@ export function App() {
     if (!turn.runId || runsRef.current.has(turn.runId)) {
       return;
     }
-    const run: PaneRun = { runId: turn.runId, turnId: turn.id, controller: new AbortController(), stopping: false, accepted: true, sentSelection: null, instruction: "", scope: null, parallel: Boolean(turn.parallel) };
+    const run: PaneRun = { runId: turn.runId, turnId: turn.id, controller: new AbortController(), stopping: false, accepted: true, sentSelection: null, instruction: "", scope: null, parallel: Boolean(turn.parallel), steered: new Map() };
     startRun(run);
     const provider = (turn.provider as LocalAiProviderName | undefined) ?? settingsRef.current.provider;
     let outcome: RequestState = "idle";
@@ -1205,7 +1218,7 @@ export function App() {
       if (overrides.instruction === undefined) {
         setInstruction("");
       }
-      void steerOrQueue(typed, activeFocus, into);
+      void steerOrQueue(typed, activeFocus, into, overrides.selection);
       return;
     }
     const others = [...runsRef.current.values()];
@@ -1216,7 +1229,8 @@ export function App() {
       runId, turnId: assistantTurnId, controller, stopping: false, accepted: false,
       sentSelection: focusRef.current?.selection ?? null, instruction: typed,
       scope: activeFocus ? `${activeFocus.ref ? `${activeFocus.ref} ` : ""}"${activeFocus.title}"` : null,
-      parallel: others.length > 0
+      parallel: others.length > 0,
+      steered: new Map()
     };
     startRun(run);
     setNotice(null);
@@ -1240,7 +1254,9 @@ export function App() {
       if (!snap.bodyText.trim()) {
         throw new Error("Not sent — the document is empty. Type something first.");
       }
-      const currentFocus = focusRef.current;
+      // A queued message goes with the passage it was written about, found in the document as it reads now.
+      const currentFocus = overrides.selection === undefined ? focusRef.current : focusOnPassage(focusRef.current, anchorSelection(overrides.selection, snap.bodyText), snap);
+      run.sentSelection = currentFocus?.selection ?? null;
       const resolved = resolveScope(settingsRef.current.scope, snap, currentFocus);
       // What the other agents are told this one is working on.
       run.scope = run.scope ?? (resolved.selection?.text ? clipText(resolved.selection.text, 200) : resolved.label);
@@ -1325,55 +1341,65 @@ export function App() {
 
   askRef.current = ask;
 
-  /** Hold a message for after a run (in the same thread). */
-  const queueMessage = useCallback((text: string, focus: AiRequestFocus | null, afterRunId: string | null) => {
-    queuedRef.current = joinQueued(queuedRef.current, { text, focus, afterRunId });
+  /** Hold a message for after a run (in the same thread), with the passage selected when it was written. */
+  const queueMessage = useCallback((text: string, focus: AiRequestFocus | null, selection: SelectionContext | null, afterRunId: string | null) => {
+    queuedRef.current = joinHeldMessages(queuedRef.current, { text, focus, selection, afterRunId });
     setQueued(queuedRef.current);
   }, []);
 
-  /** Deliver a message into a running reply; true when the AI took it. */
-  const steerRunning = useCallback(async (text: string, focus: AiRequestFocus | null, runId: string): Promise<boolean> => {
+  /** Deliver a message, written about `selection`, into a running reply; true when the AI took it. */
+  const steerRunning = useCallback(async (text: string, focus: AiRequestFocus | null, runId: string, selection: SelectionContext | null): Promise<boolean> => {
     const run = runsRef.current.get(runId);
     if (!run) {
       return false;
     }
-    // Read it now: the selection-changed event may not have landed yet.
-    const selectionNow = (await refreshFocus())?.selection ?? null;
-    const result = await steerRun(runId, steerMessageBody(text, focus, selectionNow, run.sentSelection));
+    const body = steerMessageBody(text, focus, selection, run.sentSelection);
+    const result = await steerRun(runId, body);
     if (!result.ok || runsRef.current.get(runId) !== run) {
       return false;
     }
-    const excerpt = selectionExcerpt(selectionNow);
+    run.steered.set(body, { text, focus, selection });
+    const excerpt = selectionExcerpt(selection);
     appendTurn({ id: turnId(), role: "user", at: new Date().toISOString(), text, steered: true, ...(runsRef.current.size > 1 ? { steeredInto: run.turnId } : {}), focus: focus ? { ref: focus.ref ?? null, title: focus.title } : null, ...(excerpt ? { selectionExcerpt: excerpt } : {}) });
     return true;
-  }, [appendTurn, refreshFocus]);
+  }, [appendTurn]);
 
-  const steerOrQueue = useCallback(async (text: string, focus: AiRequestFocus | null, runId: string) => {
-    if (await steerRunning(text, focus, runId)) {
+  /** The selection as it is now (the selection-changed event may not have landed yet). */
+  const readSelectionNow = useCallback(async () => (await refreshFocus())?.selection ?? null, [refreshFocus]);
+
+  const steerOrQueue = useCallback(async (text: string, focus: AiRequestFocus | null, runId: string, written?: SelectionContext | null) => {
+    // The message is about what is selected as it is written, whenever it goes out.
+    const selection = written !== undefined ? written : await readSelectionNow();
+    if (await steerRunning(text, focus, runId, selection)) {
       return;
     }
     if (runsRef.current.has(runId)) {
-      queueMessage(text, focus, runId);
+      queueMessage(text, focus, selection, runId);
       setNotice({ tone: "info", text: QUEUED_NOTICE });
     } else {
-      void askRef.current?.({ instruction: text, focus, into: null });
+      void askRef.current?.({ instruction: text, focus, selection, into: null });
     }
-  }, [queueMessage, steerRunning]);
+  }, [queueMessage, readSelectionNow, steerRunning]);
 
   /** Typed while a request runs: hold it for after that run instead of sending it into it. */
-  const queueTyped = useCallback(() => {
+  const queueTyped = useCallback(async () => {
     const typed = instruction.trim();
     if (!typed) {
       return;
     }
     setInstruction("");
     const run = latestRun();
-    if (run) {
-      queueMessage(typed, null, run.runId);
-    } else {
+    if (!run) {
       void askRef.current?.({ instruction: typed });
+      return;
     }
-  }, [instruction, queueMessage]);
+    const selection = await readSelectionNow();
+    if (runsRef.current.has(run.runId)) {
+      queueMessage(typed, null, selection, run.runId);
+    } else {
+      void askRef.current?.({ instruction: typed, selection, into: null });
+    }
+  }, [instruction, queueMessage, readSelectionNow]);
 
   /** Start another agent alongside the running ones, on what is typed now. */
   const askNewAgent = useCallback(() => {
@@ -1388,7 +1414,7 @@ export function App() {
     }
     const waitingFor = next.afterRunId ? runsRef.current.get(next.afterRunId) : undefined;
     if (waitingFor) {
-      if (await steerRunning(next.text, next.focus, waitingFor.runId)) {
+      if (await steerRunning(next.text, next.focus, waitingFor.runId, next.selection)) {
         if (queuedRef.current === next) {
           clearQueue();
         }
@@ -1399,7 +1425,7 @@ export function App() {
     }
     queuedRef.current = null;
     setQueued(null);
-    void ask({ instruction: next.text, focus: next.focus, into: null });
+    void ask({ instruction: next.text, focus: next.focus, selection: next.selection, into: null });
   }, [ask, steerRunning]);
 
   const cancelQueued = useCallback(() => {
@@ -2268,9 +2294,9 @@ export function App() {
       loadingEarlierTurns={loadingEarlier}
       onLoadEarlierTurns={() => void loadEarlierTurns()}
       onDiscuss={discuss}
-      queued={queued ? { text: queued.text } : null}
+      queued={queued ? { text: queued.text, passage: selectionExcerpt(queued.selection, 60) } : null}
       onSendQueuedNow={() => void sendQueuedNow()}
-      onQueue={queueTyped}
+      onQueue={() => void queueTyped()}
       onCancelQueued={cancelQueued}
       onComment={comment}
       onCycleMatch={cycleMatch}

@@ -570,6 +570,23 @@ export function findTextRange(editor: Editor, query: string, bounds?: { from: nu
   ), ranges[0]);
 }
 
+/**
+ * A passage selected before a queued message went out, placed in the editor
+ * as it reads now (edits since may have moved it): where it was while it
+ * still reads the same there, else its nearest occurrence, else as it was.
+ */
+export function anchorEditorSelection(editor: Editor, selection: SelectionContext | null): SelectionContext | null {
+  if (!selection?.text) {
+    return selection;
+  }
+  const size = editor.state.doc.content.size;
+  if (selection.to <= size && editor.state.doc.textBetween(selection.from, selection.to, "\n") === selection.text) {
+    return selection;
+  }
+  const range = findTextRange(editor, selection.text, undefined, selection.from);
+  return range ? { ...range, text: selection.text } : { from: Math.min(selection.from, size), to: Math.min(selection.to, size), text: selection.text };
+}
+
 export function findAllTextRanges(editor: Editor, query: string, bounds?: { from: number; to: number }): Array<{ from: number; to: number }> {
   return findAllTextMatches(editor, query, bounds).map(({ from, to }) => ({ from, to }));
 }
