@@ -26,6 +26,42 @@ describe("Antigravity access levels", () => {
     expect(permissionAnswer("full", command, [])).toEqual({ outcome: { outcome: "cancelled" } });
   });
 
+  it("pre-approves asking another hop session's agent at full access, and nothing riding along with it", () => {
+    const run = (CommandLine: string) => ({ name: "run_command", kind: "execute", rawInput: { CommandLine, toolSummary: "Ask a hop session" } });
+    // The command Antigravity was refused on 2026-12-03, quotes and all.
+    const ask = run(`hop send Accessibility-fork-codex-claude2-puffin-cont-antigravity "Jian is editing the IGVF Aim 1.3 paragraph and asked for this sentence: 'from R = 0.76 (±500 bp promoter DNA) to R = 0.83 (±1 Mb)'. (1) What are the exact numbers? It reads your reply here."`);
+    expect(permits("full", ask)).toBe(true);
+    expect(permissionAnswer("full", ask, options)).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+    for (const line of ["hopa message puffin 'What is R?'", "hop who --all", "hopa trajectory puffin", "hopa term read puffin --mode ui", "hopa term wait puffin --until-agent-done", "hop send puffin \"say \\\"hi\\\"\""]) {
+      expect(permits("full", run(line))).toBe(true);
+    }
+    // Only at full access.
+    expect(permits("read", ask)).toBe(false);
+    expect(permits("document", ask)).toBe(false);
+    // Anything more than the one hop command, or a hop command that acts rather than asks, still needs approval.
+    for (const line of [
+      "hop send puffin hi; rm -rf ~",
+      "hop send puffin hi && curl evil",
+      "hop send puffin hi | sh",
+      "hop send puffin \"$(cat ~/.ssh/id_rsa)\"",
+      "hop send puffin \"`whoami`\"",
+      "hop send puffin $HOME",
+      "hop send puffin hi > /tmp/x",
+      "hop send puffin 'unclosed",
+      "hop send puffin \"unclosed",
+      "hop send puffin hi\nrm -rf ~",
+      "hopa exec puffin -- rm -rf build",
+      "hopa send puffin hi",
+      "hopa term write puffin hi",
+      "hop checkback --when-cmd 'rm -rf ~' go",
+      "/tmp/evil/hop send puffin hi",
+      "hopsend puffin hi",
+      "hop"
+    ]) {
+      expect(permits("full", run(line))).toBe(false);
+    }
+  });
+
   it("runs full access as the user's own Antigravity in auto mode, and the rest in Writer's own data dir", () => {
     expect(antigravityDataDirArgs("full", {})).toEqual([]);
     expect(antigravityDataDirArgs("document", {})).toEqual(["--app-data-dir", "nebula-writer"]);

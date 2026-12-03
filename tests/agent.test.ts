@@ -273,6 +273,11 @@ describe("agent CLI arguments", () => {
     expect(full).not.toContain("--strict-mcp-config");
     expect(full).not.toContain("--tools");
     expect(full[full.indexOf("--allowedTools") + 1]).toBe("mcp__writer ToolSearch");
+    // Asking another hop session's agent is pre-approved, each rule its own argument.
+    expect(full).toContain("Bash(hop send:*)");
+    expect(full).toContain("Bash(hopa message:*)");
+    expect(full).toContain("Bash(hopa trajectory:*)");
+    expect(read.some((arg) => arg.includes("hop"))).toBe(false);
     // Nothing can prompt in a background run: auto mode decides instead of a silent denial.
     expect(full[full.indexOf("--permission-mode") + 1]).toBe("auto");
     expect(read).not.toContain("--permission-mode");

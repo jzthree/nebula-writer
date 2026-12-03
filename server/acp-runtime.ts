@@ -13,14 +13,16 @@
  *    allow-lists do not apply), default mode.
  * A background run has nobody to approve anything, so every permission
  * request is answered here: Writer's own tools never ask; at "read",
- * read/search/fetch actions are allowed; everything else is declined, and the
- * activity log says what was declined.
+ * read/search/fetch actions are allowed; at "full", so is asking another hop
+ * session's agent and reading its answer; everything else is declined, and
+ * the activity log says what was declined.
  */
 
 import { spawn } from "node:child_process";
 import type { AiToolAccess } from "../src/shared";
 import type { AgentEvent, AgentTurnOptions, AgentTurnResult } from "./agent-runtime";
 import { antigravityLaunch } from "./antigravity-accounts";
+import { isPreapprovedHopCommand } from "./hop-commands";
 import { getProviderCatalog } from "./model-catalog";
 
 const KILL_GRACE_MS = 1_000;
@@ -42,9 +44,14 @@ interface ToolCallInfo { name?: string; kind?: string; title?: string; rawInput?
 
 const READ_KINDS = new Set(["read", "search", "fetch", "think"]);
 
-/** Whether a background run may let this action through; Writer's own tools never need asking. */
+/**
+ * Whether a background run may let this action through. Writer's own tools
+ * never need asking; at full access, asking another hop session's agent and
+ * reading its answer is pre-approved (hop-commands.ts).
+ */
 export function permits(toolAccess: AiToolAccess, call: ToolCallInfo): boolean {
   if (isWriterTool(call.name ?? "")) return true;
+  if (toolAccess === "full" && isPreapprovedHopCommand(toolCallInput(call).command)) return true;
   return toolAccess !== "document" && READ_KINDS.has(call.kind ?? "");
 }
 

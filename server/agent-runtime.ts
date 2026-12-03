@@ -12,6 +12,7 @@ import type { AiToolAccess } from "../src/shared";
 import { execViaGateway, gatewayAvailable } from "./gateway-client";
 import type { AntigravityAccount } from "./antigravity-accounts";
 import { runAcpTurn } from "./acp-runtime";
+import { CLAUDE_HOP_ALLOWED_TOOLS } from "./hop-commands";
 
 /**
  * Agentic CLI runner, ported from slides-mcp's agent-connector and adapted to
@@ -155,7 +156,9 @@ function claudeToolArgs(toolAccess: AiToolAccess): string[] {
       // a permission prompt, so without a mode every Bash call and every read
       // outside the workspace was silently denied; auto mode lets Claude's own
       // safety checks approve or refuse each action, as in the user's terminals.
-      return ["--permission-mode", "auto", "--allowedTools", "mcp__writer ToolSearch"];
+      // Asking another hop session's agent is pre-approved (hop-commands.ts);
+      // each rule is its own argument, as a rule holds a space.
+      return ["--permission-mode", "auto", "--allowedTools", "mcp__writer ToolSearch", ...CLAUDE_HOP_ALLOWED_TOOLS];
     case "read":
       return ["--strict-mcp-config", "--tools", `ToolSearch ${READ_ONLY_CLAUDE_TOOLS}`, "--allowedTools", `mcp__writer ToolSearch ${READ_ONLY_CLAUDE_TOOLS}`];
     default:
