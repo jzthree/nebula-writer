@@ -433,6 +433,35 @@ describe("Word task pane", () => {
     expect(screen.getByText(/Applied as a tracked change/)).toBeInTheDocument();
   });
 
+  it("previews a card's change in its paragraph, as the paragraph would read after Apply, on every card at once", async () => {
+    await renderPane();
+    send("Sections: review the aims.");
+    await waitFor(() => expect(screen.getByText("Tighten the opening claim")).toBeInTheDocument());
+    const first = screen.getByLabelText("Suggestion: Tighten the opening claim");
+    const second = screen.getByLabelText("Suggestion: Sharpen the innovation claim");
+    const advisory = screen.getByLabelText("Suggestion: Note on pitfalls");
+    const previewOf = (card: HTMLElement) => within(card).queryByRole("group", { name: "The paragraph as it would read after this change" });
+    expect(previewOf(first)).toBeNull();
+    // An advisory note changes no text, so it has nothing to preview.
+    expect(within(advisory).queryByRole("button", { name: /Preview paragraph/ })).toBeNull();
+
+    fireEvent.click(within(first).getByRole("button", { name: /Preview paragraph/ }));
+    const paragraphOf = (passage: string) => mock.paragraphs.find((entry) => entry.text.includes(passage))!.text;
+    expect(previewOf(first)!.textContent).toBe(paragraphOf(ORIGINAL).replace(ORIGINAL, REPLACEMENT));
+    expect(within(previewOf(first)!).getByText(REPLACEMENT).closest("mark")).not.toBeNull();
+    // One switch for every card.
+    const innovation = "which has not been done before to our knowledge";
+    expect(previewOf(second)!.textContent).toBe(paragraphOf(innovation).replace(innovation, "which no prior study has attempted"));
+    // Previewing changes nothing in the document; the switch is remembered.
+    expect(mock.text).toContain(ORIGINAL);
+    expect(window.localStorage.getItem("nebula-writer:paragraph-preview")).toBe("1");
+
+    fireEvent.click(within(second).getByRole("button", { name: /Hide paragraph/ }));
+    expect(previewOf(first)).toBeNull();
+    expect(previewOf(second)).toBeNull();
+    expect(within(first).getByRole("button", { name: /Preview paragraph/ })).toBeInTheDocument();
+  });
+
   it("reverts an applied suggestion from its card: the original comes back and the card is pending again", async () => {
     await renderPane();
     send("Review the document.");

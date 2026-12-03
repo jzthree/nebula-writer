@@ -61,14 +61,15 @@ import {
   Users,
   X,
   Eye,
-  EyeOff, ListPlus } from "lucide-react";
+  EyeOff, ListPlus, Pilcrow } from "lucide-react";
 import { ProviderTerminal } from "./ProviderTerminal";
 import { appendWriterChatMessages, createWriterSession, downloadWriterRoutineArtifact, ensureAgentTerminal, ensureCollabBridge, getLocalAiHealth, getLocalAiProgress, exportDocxLocally, importDocxLocally, requestLocalAiSuggestion, exportDocx, exportWriterSessionReview, exportWriterSessionState, getAiProgress, getHealth, getShareInfo, getWriterAutosavedSessions, getWriterSession, getWriterSessionDocument, importDocx, importWriterSessionState, loadWriterAutosavedSession, recordWriterSuggestions, requestAiSuggestion, runProviderSmokeTest, setWriterRoutineProgress, setWriterRoutineRun, setWriterSuggestionStatus, SidecarHttpError, syncWriterRoutineSuggestions, uploadAiAttachment, type ExportDocxResult, type ExportReport, type HealthResponse, type SuggestionStatusConflict, steerAiRun, fetchConversation, writeConversation, resetConversation, LOCAL_AI_BASE } from "./api";
 import { DownloadableImage, imageFileName } from "./imageDownload";
 import { isLocalAiProvider, LOCAL_AI_PROVIDER_INFO, LOCAL_AI_PROVIDERS, providerName } from "./providers";
 import { ConversationSync, type ConversationState } from "./conversationSync";
 import { markedSides, renderMarked } from "./emphasisView";
-import { applySuggestion, centerEditorRange, centerSuggestionTarget, editorEmphasisSpans, findSuggestionMatch, findSuggestionRange, findTextRange, getSelectionContext, anchorEditorSelection, replacementEmphasis, leadingAnchorContext, materializeSourceTrackedChanges, normalizeText, primeSuggestionRangeCache, readEditorTables, replacementToContent, revertImageSuggestion, revertTableSuggestion, selectSuggestionTarget, suggestionsFromSuggestionMarks, trailingAnchorContext } from "./editorOps";
+import { EditedParagraph, useParagraphPreviewSwitch } from "./editedParagraph";
+import { applySuggestion, centerEditorRange, centerSuggestionTarget, editorEmphasisSpans, editorParagraphPreview, findSuggestionMatch, findSuggestionRange, findTextRange, getSelectionContext, anchorEditorSelection, replacementEmphasis, leadingAnchorContext, materializeSourceTrackedChanges, normalizeText, primeSuggestionRangeCache, readEditorTables, replacementToContent, revertImageSuggestion, revertTableSuggestion, selectSuggestionTarget, suggestionsFromSuggestionMarks, trailingAnchorContext } from "./editorOps";
 import { joinHeldMessages, selectionExcerpt, steerMessageBody, type HeldMessage } from "./steerMessage";
 import { pastedFiles } from "./clipboardFiles";
 import { addReviewTrace, clearReviewHighlight, removeReviewTrace, ReviewHighlight, setReviewHighlight, setReviewTraces, type ReviewTrace } from "./reviewHighlight";
@@ -374,6 +375,33 @@ function DecidedChange({ suggestion }: { suggestion: AiSuggestion }) {
         {suggestion.commentOnly ? null : <p className="replacement">{sides.replacement ? renderMarked(sides.replacement) : "(deleted)"}</p>}
       </div>
       {suggestion.rationale ? <p className="rationale">{suggestion.rationale}</p> : null}
+    </div>
+  );
+}
+
+/** A pending change in its paragraph, as the paragraph would read once accepted; one switch opens it on every card. */
+function SuggestionParagraphPreview(props: { editor: Editor; suggestion: AiSuggestion; shown: boolean; onToggle: () => void }) {
+  const { suggestion } = props;
+  if (suggestion.commentOnly || suggestion.kind === "image" || suggestion.kind === "table") {
+    return null;
+  }
+  const preview = props.shown ? editorParagraphPreview(props.editor, suggestion) : null;
+  return (
+    <div className="suggestion-paragraph-preview">
+      <button
+        type="button"
+        className={`paragraph-preview-toggle ${props.shown ? "active" : ""}`}
+        onClick={(event) => { event.stopPropagation(); props.onToggle(); }}
+        aria-pressed={props.shown}
+        title={props.shown ? "Hide the paragraphs (on every card)" : "Show each change in its paragraph, as the paragraph would read once accepted (on every card)"}
+      >
+        <Pilcrow size={13} aria-hidden="true" /> {props.shown ? "Hide paragraph" : "Preview paragraph"}
+      </button>
+      {!props.shown ? null : preview ? (
+        <EditedParagraph preview={preview} replacement={markedSides(suggestion).replacement} className="suggestion-edited-paragraph" />
+      ) : (
+        <p className="edited-paragraph-missing">This passage is no longer in the document as written.</p>
+      )}
     </div>
   );
 }
@@ -985,6 +1013,7 @@ export function App() {
     }
   });
   const [activeSuggestionId, setActiveSuggestionId] = useState<string | null>(null);
+  const [paragraphPreviewShown, toggleParagraphPreview] = useParagraphPreviewSwitch();
   const [providerCheck, setProviderCheck] = useState<ProviderSmokeResponse | null>(null);
   const [documentNote, setDocumentNote] = useState("Unsaved local draft");
   // Status notes are transient: they confirm an action, then get out of the
@@ -8016,6 +8045,9 @@ export function App() {
                       </div>
                     );
                   })()}
+                  {suggestion.status === "pending" && editor ? (
+                    <SuggestionParagraphPreview editor={editor} suggestion={suggestion} shown={paragraphPreviewShown} onToggle={toggleParagraphPreview} />
+                  ) : null}
                   <p className="rationale">{reviewQueueDisplayText(suggestion.rationale)}</p>
                   {suggestion.proposedBy && suggestion.proposedBy !== collabSession.user.name ? (
                     <p className="suggestion-decision">Proposed by {suggestion.proposedBy}</p>

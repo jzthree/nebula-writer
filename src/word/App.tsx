@@ -50,6 +50,8 @@ import {
 import { findEditTarget } from "../tables";
 import { anchorSelection, joinHeldMessages, selectionExcerpt, steerMessageBody, type HeldMessage } from "../steerMessage";
 import { revertSuggestionOf } from "../revertSuggestion";
+import type { ParagraphPreview } from "../editedParagraph";
+import { bodyParagraphPreview } from "./paragraphPreview";
 import {
   appendSessionChat,
   fetchHealth,
@@ -1490,6 +1492,25 @@ export function App() {
     return focusRef.current?.cursorOffset ?? null;
   }, []);
 
+  // Each card's paragraph as the document reads now, worked out again only when the document is re-read.
+  const previewCacheRef = useRef<{ snapshot: WordDocumentSnapshot | null; previews: Map<string, ParagraphPreview | null> }>({ snapshot: null, previews: new Map() });
+  const paragraphPreview = useCallback((suggestion: AiSuggestion): ParagraphPreview | null => {
+    if (!snapshot) {
+      return null;
+    }
+    const cache = previewCacheRef.current;
+    if (cache.snapshot !== snapshot) {
+      previewCacheRef.current = { snapshot, previews: new Map() };
+    }
+    const state = cards[suggestion.id] ?? DEFAULT_CARD_STATE;
+    const key = `${suggestion.id}|${state.matchIndex}|${state.matches}|${suggestion.original}`;
+    const previews = previewCacheRef.current.previews;
+    if (!previews.has(key)) {
+      previews.set(key, bodyParagraphPreview(snapshot, suggestion, state, preferredOffset(suggestion, snapshot)));
+    }
+    return previews.get(key) ?? null;
+  }, [cards, preferredOffset, snapshot]);
+
   /**
    * The document's pictures, as files the sidecar can hand to the AI. Bytes
    * are read from Word and uploaded once per picture (keyed by index, size,
@@ -2262,6 +2283,7 @@ export function App() {
       canAsk={canAsk}
       capabilityRows={capabilityRows}
       cardState={cardState}
+      paragraphPreview={paragraphPreview}
       contextStrip={contextStrip}
       hostDetail={hostDetail}
       hostStatus={hostStatus}

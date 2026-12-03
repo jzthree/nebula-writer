@@ -556,6 +556,24 @@ describe("App suggestion review", () => {
     expect(text).toContain("Figure 1. Enrollment by site.");
   });
 
+  it("previews a pending change in its paragraph, as the paragraph would read once accepted", async () => {
+    render(<App />);
+    fireEvent.change(screen.getByLabelText("AI instruction"), { target: { value: "Make the opening shorter" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send revision request" }));
+    const card = await screen.findByRole("button", { name: "Jump to proposed change: Tighten sentence" });
+    const previewOf = () => within(card).queryByRole("group", { name: "The paragraph as it would read after this change" });
+    expect(previewOf()).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: /Preview paragraph/ }));
+    expect(previewOf()!.textContent).toBe("This local-first workspace revises DOCX documents with AI. Select a sentence or paragraph, ask for a change, and review the proposed edit before accepting it.");
+    expect(within(previewOf()!).getByText("This local-first workspace revises DOCX documents with AI.").closest("mark")).not.toBeNull();
+    // Previewing leaves the document as it is.
+    expect(document.querySelector(".tiptap")?.textContent).toContain("This is a local-first writing workspace for revising DOCX documents with AI.");
+
+    fireEvent.click(within(card).getByRole("button", { name: /Hide paragraph/ }));
+    expect(previewOf()).toBeNull();
+  });
+
   it("links and highlights a proposed change card in the editor", async () => {
     render(<App />);
 

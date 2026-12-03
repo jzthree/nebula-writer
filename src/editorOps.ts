@@ -3,6 +3,7 @@ import type { Editor } from "@tiptap/react";
 import { SUGGESTION_ANCHOR_CONTEXT_CHARS, chooseAnchoredCandidate } from "./shared";
 import { carryEmphasis, DEFAULT_HIGHLIGHT_COLOR, emphasisFromPieces, formatOf, normalizeColor, sliceEmphasis, splitByEmphasis, type EmphasisFormat, type EmphasisSpan } from "./emphasis";
 import type { AiSuggestion, SelectionContext, SourceTrackedChangePreview } from "./shared";
+import type { ParagraphPreview } from "./editedParagraph";
 import { suggestingRouterKey } from "./suggesting";
 import { findEditTarget, rectangular, sameGrid, type DocumentTable } from "./tables";
 
@@ -451,6 +452,29 @@ export function centerSuggestionTarget(editor: Editor, suggestion: AiSuggestion,
 export function findSuggestionRange(editor: Editor, suggestion: AiSuggestion): { from: number; to: number } | null {
   const match = findSuggestionMatch(editor, suggestion);
   return match ? { from: match.from, to: match.to } : null;
+}
+
+/**
+ * The paragraph(s) around a text change, as the editor reads now: the text
+ * from the start of the paragraph the passage begins in to the passage, and
+ * from the passage to the end of the paragraph it ends in. Null for a change
+ * with no passage of text (pictures, tables, advisory notes) or one the
+ * document no longer holds.
+ */
+export function editorParagraphPreview(editor: Editor, suggestion: AiSuggestion): ParagraphPreview | null {
+  if (suggestion.commentOnly || suggestion.kind === "image" || suggestion.kind === "table") {
+    return null;
+  }
+  const range = findSuggestionRange(editor, suggestion);
+  if (!range) {
+    return null;
+  }
+  const doc = editor.state.doc;
+  const $from = doc.resolve(range.from);
+  const $to = doc.resolve(range.to);
+  const start = $from.parent.isTextblock ? $from.start() : range.from;
+  const end = $to.parent.isTextblock ? $to.end() : range.to;
+  return { before: doc.textBetween(start, range.from, "\n", " "), after: doc.textBetween(range.to, end, "\n", " ") };
 }
 
 export function findSuggestionMatch(editor: Editor, suggestion: AiSuggestion): SuggestionMatch | null {

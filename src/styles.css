@@ -3266,6 +3266,77 @@ button:disabled {
   line-height: 1.45;
 }
 
+/* A pending change in its paragraph, as the paragraph would read once accepted. */
+.suggestion-paragraph-preview {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 0 0 9px;
+  min-width: 0;
+}
+
+.paragraph-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.paragraph-preview-toggle:hover,
+.paragraph-preview-toggle.active {
+  color: var(--accent-text);
+}
+
+.suggestion-edited-paragraph {
+  justify-self: stretch;
+  padding: 8px 10px;
+  border-left: 3px solid var(--green-border);
+  border-radius: 0 7px 7px 0;
+  background: var(--surface-soft);
+  font-family: var(--serif);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.suggestion-edited-paragraph p {
+  margin: 0;
+}
+
+.suggestion-edited-paragraph p + p {
+  margin-top: 7px;
+}
+
+.suggestion-edited-paragraph .edited-paragraph-change {
+  border-radius: 3px;
+  padding: 0 1px;
+  background: var(--green-soft);
+  color: var(--green-deep);
+}
+
+.suggestion-edited-paragraph .edited-paragraph-cut {
+  display: inline-block;
+  width: 0;
+  height: 1.1em;
+  margin: 0 2px;
+  border-left: 2px solid var(--red);
+  vertical-align: text-bottom;
+}
+
+.suggestion-paragraph-preview .edited-paragraph-missing {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+}
+
 .suggestion-actions {
   gap: 7px;
   flex-wrap: wrap;

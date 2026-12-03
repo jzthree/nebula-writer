@@ -1,4 +1,5 @@
 import { markedSides, renderMarked } from "../emphasisView";
+import { EditedParagraph, useParagraphPreviewSwitch, type ParagraphPreview } from "../editedParagraph";
 /**
  * Presentational layer of the Word task pane, chat-style.
  *
@@ -29,6 +30,7 @@ import {
   MessageSquarePlus,
   MessageSquareText,
   Paperclip,
+  Pilcrow,
   RefreshCw,
   Replace,
   RotateCcw,
@@ -40,7 +42,7 @@ import {
   Undo2,
   User,
   X, ListPlus, Plus } from "lucide-react";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AI_TOOL_ACCESS_LEVELS, formatElapsedSince, type AiActivityEntry, type AiAttachment, type AiModelChoice, type AiProviderCatalog, type AiReasoningChoice, type AiSuggestion, type AiToolAccess, type LocalAiProviderName, WRITING_STYLES, type WritingStyleId } from "../shared";
 import { wordDiffSegments } from "../wordDiff";
 import { planTableMorph, rectangular, type AiTableEdit } from "../tables";
@@ -155,6 +157,8 @@ export interface WordPaneProps {
   canAsk: boolean;
   capabilityRows: CapabilityRow[];
   cardState: (suggestion: AiSuggestion) => CardState;
+  /** The paragraph a text change falls in, as the document reads now (the cards' paragraph preview); null when it is not there. */
+  paragraphPreview: (suggestion: AiSuggestion) => ParagraphPreview | null;
   contextStrip: {
     documentName: string | null;
     wordCount: number;
@@ -246,10 +250,21 @@ function draggingFiles(event: { dataTransfer: DataTransfer | null }): boolean {
 /** The app the pane runs in ("Word", "Google Docs"), for labels deep in the card tree. */
 const HostNameContext = createContext<string>("Word");
 
+/** The cards' paragraph preview: whether it is shown (one switch for every card) and each change's paragraph. */
+const ParagraphPreviewContext = createContext<{ shown: boolean; toggle: () => void; previewOf: (suggestion: AiSuggestion) => ParagraphPreview | null }>({
+  shown: false,
+  toggle: () => undefined,
+  previewOf: () => null
+});
+
 export function WordPane(props: WordPaneProps) {
+  const [shown, toggle] = useParagraphPreviewSwitch();
+  const previews = useMemo(() => ({ shown, toggle, previewOf: props.paragraphPreview }), [props.paragraphPreview, shown, toggle]);
   return (
     <HostNameContext.Provider value={props.hostName}>
-      <WordPaneBody {...props} />
+      <ParagraphPreviewContext.Provider value={previews}>
+        <WordPaneBody {...props} />
+      </ParagraphPreviewContext.Provider>
     </HostNameContext.Provider>
   );
 }
@@ -1373,6 +1388,7 @@ function SuggestionCard(props: {
         ) : state.matches === 0 ? <span className="tag warn">not found in document</span> : null}
       </p>
       <SuggestionText suggestion={suggestion} expanded={expanded} onToggle={() => setExpanded((current) => !current)} />
+      {state.matches === 0 ? null : <CardParagraphPreview suggestion={suggestion} />}
       <p className="wp-rationale">{tidy(suggestion.rationale)}</p>
       {state.error ? (
         <p className="wp-card-error" role="alert">
@@ -1552,6 +1568,34 @@ function SuggestionText(props: { suggestion: AiSuggestion; expanded: boolean; on
           {props.expanded ? "Show less" : `Show the full change (${length.toLocaleString()} characters)`}
         </button>
       ) : null}
+    </>
+  );
+}
+
+/** The card's change in its paragraph, as the paragraph would read after Apply; one switch opens it on every card. */
+function CardParagraphPreview(props: { suggestion: AiSuggestion }) {
+  const previews = useContext(ParagraphPreviewContext);
+  const { suggestion } = props;
+  if (suggestion.commentOnly || suggestion.kind === "image" || suggestion.kind === "table") {
+    return null;
+  }
+  const preview = previews.shown ? previews.previewOf(suggestion) : null;
+  return (
+    <>
+      <button
+        type="button"
+        className={`wp-text-button wp-preview-toggle ${previews.shown ? "active" : ""}`}
+        onClick={(event) => { event.stopPropagation(); previews.toggle(); }}
+        aria-pressed={previews.shown}
+        title={previews.shown ? "Hide the paragraphs (on every card)" : "Show each change in its paragraph, as the paragraph would read after Apply (on every card)"}
+      >
+        <Pilcrow size={12} aria-hidden="true" /> {previews.shown ? "Hide paragraph" : "Preview paragraph"}
+      </button>
+      {!previews.shown ? null : preview ? (
+        <EditedParagraph preview={preview} replacement={markedSides(suggestion).replacement} className="wp-edited-paragraph" />
+      ) : (
+        <p className="wp-edited-paragraph-missing">Writer cannot find this passage's paragraph in the document as it last read it.</p>
+      )}
     </>
   );
 }
