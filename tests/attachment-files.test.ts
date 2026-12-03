@@ -56,6 +56,13 @@ describe("attachments the agent reads from disk", () => {
     }
   });
 
+  it("tells an agent to open an attached picture to see it", () => {
+    const picture: AiAttachment = { name: "pasted-image-20261203-140509.png", path: join(writerAttachmentsDirectory(), "c-pasted-image.png"), text: "" };
+    const run = createAgentRun({ ...request([picture]), provider: "claude" });
+    expect(buildAgentTaskPrompt(request([picture]), run)).toContain(`- pasted-image-20261203-140509.png (a picture: open ${picture.path} with your image-capable file reader to see it)`);
+    expect(buildAgentTaskPrompt(request([picture], "document"), run)).toContain("- pasted-image-20261203-140509.png (a picture; this run cannot open files, so only its name is known)");
+  });
+
   it("still inlines short files, and everything when the AI may not read files", () => {
     const short: AiAttachment = { name: "notes.md", path: join(writerAttachmentsDirectory(), "a-notes.md"), text: "Reviewer 2 wants power.", chars: 23 };
     expect(buildAttachmentPromptLines(request([short])).join("\n")).toContain("<<<attachment\nReviewer 2 wants power.");

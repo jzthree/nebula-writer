@@ -70,6 +70,7 @@ import { ConversationSync, type ConversationState } from "./conversationSync";
 import { markedSides, renderMarked } from "./emphasisView";
 import { applySuggestion, centerEditorRange, centerSuggestionTarget, editorEmphasisSpans, findSuggestionMatch, findSuggestionRange, findTextRange, getSelectionContext, anchorEditorSelection, replacementEmphasis, leadingAnchorContext, materializeSourceTrackedChanges, normalizeText, primeSuggestionRangeCache, readEditorTables, replacementToContent, revertImageSuggestion, revertTableSuggestion, selectSuggestionTarget, suggestionsFromSuggestionMarks, trailingAnchorContext } from "./editorOps";
 import { joinHeldMessages, selectionExcerpt, steerMessageBody, type HeldMessage } from "./steerMessage";
+import { pastedFiles } from "./clipboardFiles";
 import { addReviewTrace, clearReviewHighlight, removeReviewTrace, ReviewHighlight, setReviewHighlight, setReviewTraces, type ReviewTrace } from "./reviewHighlight";
 import { setSourceRevisionHighlight, SourceRevisionHighlight, type SourceRevisionMark } from "./sourceRevisionHighlight";
 import { HeadingEnter } from "./headingEnter";
@@ -7112,6 +7113,14 @@ export function App() {
                 value={instruction}
                 onChange={handleInstructionChange}
                 onKeyDown={handleComposerKeyDown}
+                onPaste={(event) => {
+                  // A pasted screenshot or copied picture attaches like a dropped file; pasted text stays text.
+                  const files = pastedFiles(event.clipboardData);
+                  if (files.length) {
+                    event.preventDefault();
+                    void handleAttachFiles(files);
+                  }
+                }}
                 placeholder={aiInstructionPlaceholder}
                 aria-label="AI instruction"
                 aria-keyshortcuts="Shift+Enter Control+Enter Meta+Enter"

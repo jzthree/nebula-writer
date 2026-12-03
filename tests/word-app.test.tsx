@@ -1127,6 +1127,22 @@ describe("Word task pane", () => {
     expect(screen.queryByText("Drop to attach as reference files")).toBeNull();
   });
 
+  it("attaches a picture pasted into the message box; a text paste stays text", async () => {
+    await renderPane();
+    const box = screen.getByLabelText("Instruction for Writer");
+    const picture = new File(["png"], "image.png", { type: "image/png" });
+    fireEvent.paste(box, { clipboardData: { getData: () => "", items: [{ kind: "file", type: "image/png", getAsFile: () => picture }], files: [picture] } });
+    await waitFor(() => expect(screen.getByText(/^pasted-image-\d{8}-\d{6}\.png$/)).toBeInTheDocument());
+    const text = new File(["png"], "image.png", { type: "image/png" });
+    const pasted = fireEvent.paste(box, { clipboardData: { getData: (type: string) => (type === "text/plain" ? "copied from Word" : ""), items: [{ kind: "file", type: "image/png", getAsFile: () => text }], files: [text] } });
+    // Not prevented: the browser pastes the text as usual.
+    expect(pasted).toBe(true);
+    expect(screen.getAllByText(/^pasted-image-/)).toHaveLength(1);
+    send("What does this screenshot show?");
+    await waitFor(() => expect(captured.requests.length).toBe(1));
+    expect(captured.requests[0].attachments?.map((attachment) => attachment.name)).toEqual([expect.stringMatching(/^pasted-image-\d{8}-\d{6}\.png$/)]);
+  });
+
   it("shows a dropped file at once and a send made while it uploads still includes it", async () => {
     await renderPane();
     const input = screen.getByLabelText("Attach reference files", { selector: "input" });

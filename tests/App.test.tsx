@@ -4930,6 +4930,20 @@ describe("App suggestion review", () => {
     expect(requestAiSuggestion).not.toHaveBeenCalled();
   });
 
+  it("attaches a picture pasted into the message box", async () => {
+    vi.mocked(uploadAiAttachment).mockClear();
+    vi.mocked(uploadAiAttachment).mockImplementationOnce(async (file: File) => ({ name: file.name, path: `/tmp/attachments/${file.name}`, text: "" }));
+
+    render(<App />);
+
+    await screen.findByRole("button", { name: "Attach a reference file" });
+    const picture = new File(["png"], "image.png", { type: "image/png" });
+    fireEvent.paste(screen.getByLabelText("AI instruction"), { clipboardData: { getData: () => "", items: [{ kind: "file", type: "image/png", getAsFile: () => picture }], files: [picture] } });
+    await waitFor(() => expect(uploadAiAttachment).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(uploadAiAttachment).mock.calls[0][0].name).toMatch(/^pasted-image-\d{8}-\d{6}\.png$/);
+    expect(await screen.findByRole("button", { name: /^Remove attachment pasted-image-\d{8}-\d{6}\.png from context$/ })).toBeInTheDocument();
+  });
+
   it("attaches reference files and sends them with the AI request", async () => {
     vi.mocked(uploadAiAttachment).mockResolvedValueOnce({
       name: "notes.md",

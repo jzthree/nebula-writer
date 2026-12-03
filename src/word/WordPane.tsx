@@ -50,6 +50,7 @@ import { ReplyMarkdown } from "../ReplyMarkdown";
 import type { RequestScope } from "./wordContext";
 import { excerpt } from "./wordContext";
 import type { TrackedRevision } from "./hostBridge";
+import { pastedFiles } from "../clipboardFiles";
 
 export type HostStatus = "booting" | "ready" | "unavailable";
 export type SidecarStatus = "checking" | "ok" | "offline";
@@ -421,7 +422,7 @@ function WordPaneBody(props: WordPaneProps) {
           <ModelPicker controls={props.modelControls} disabled={running} />
         </div>
         <div className="wp-composer-row">
-          <label className="wp-icon-button wp-attach" title="Attach reference files (PDF, DOCX, text) for this conversation" aria-label="Attach reference files">
+          <label className="wp-icon-button wp-attach" title="Attach reference files (PDF, DOCX, text, pictures) for this conversation, or paste a screenshot into the message box" aria-label="Attach reference files">
             {props.uploading.length ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Paperclip size={14} aria-hidden="true" />}
             <input
               type="file"
@@ -504,6 +505,14 @@ function WordPaneBody(props: WordPaneProps) {
               : "Tighten this paragraph… / Sharpen the visible pages for reviewers… / Review the whole Aims page"}
             aria-label="Instruction for Writer"
             rows={3}
+            onPaste={(event) => {
+              // A pasted screenshot or copied picture attaches like a dropped file; pasted text stays text.
+              const files = pastedFiles(event.clipboardData);
+              if (files.length) {
+                event.preventDefault();
+                props.onAddFiles(files);
+              }
+            }}
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault();

@@ -1078,7 +1078,10 @@ export function buildAgentTaskPrompt(request: AiRequest, run: Pick<AgentRunConte
   const attachmentLines = run.attachments.length
     ? [
         `The user attached ${run.attachments.length} reference file${run.attachments.length === 1 ? "" : "s"} (read them with writer_read_attachment):`,
-        ...run.attachments.map((attachment) => `- ${attachment.name} (${(attachment.chars ?? attachment.text.length).toLocaleString()} characters of extracted text${request.toolAccess !== "document" ? `; the original file is at ${attachment.path}${attachment.textPath ? `, its full text at ${attachment.textPath}` : ""}` : ""})`),
+        ...run.attachments.map((attachment) => imageMimeForName(attachment.name) && !attachment.text
+          // A picture (a pasted screenshot, say) has no text to read: it is seen by opening the file.
+          ? `- ${attachment.name} (a picture${request.toolAccess !== "document" ? `: open ${attachment.path} with your image-capable file reader to see it` : "; this run cannot open files, so only its name is known"})`
+          : `- ${attachment.name} (${(attachment.chars ?? attachment.text.length).toLocaleString()} characters of extracted text${request.toolAccess !== "document" ? `; the original file is at ${attachment.path}${attachment.textPath ? `, its full text at ${attachment.textPath}` : ""}` : ""})`),
         "Attachments are reference material only: `original` must still quote the document, never an attachment."
       ]
     : [];
