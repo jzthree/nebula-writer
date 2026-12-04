@@ -36,7 +36,8 @@ export interface ApiTextStyle {
 export interface ApiParagraphElement {
   startIndex?: number;
   endIndex?: number;
-  textRun?: { content?: string; textStyle?: ApiTextStyle };
+  /** With suggestions inline (the default for an editor), a pending suggestion's text carries its ids. */
+  textRun?: { content?: string; textStyle?: ApiTextStyle; suggestedInsertionIds?: string[]; suggestedDeletionIds?: string[] };
   inlineObjectElement?: { inlineObjectId?: string; textStyle?: ApiTextStyle };
   [other: string]: unknown;
 }
@@ -166,6 +167,19 @@ function formatOf(style: ApiTextStyle | undefined): EmphasisFormat {
   });
 }
 
+/**
+ * A pending suggestion's mark on a run. Writer reads the document with
+ * suggestions inline, the only view whose indices edits can use, so a
+ * suggested insertion and a suggested deletion are both in the text; the mark
+ * lets the agent and the cards tell them from accepted text.
+ */
+function suggestedEditOf(run: NonNullable<ApiParagraphElement["textRun"]>): EmphasisFormat {
+  return {
+    ...(run.suggestedInsertionIds?.length ? { suggestedInsertion: true } : {}),
+    ...(run.suggestedDeletionIds?.length ? { suggestedDeletion: true } : {})
+  };
+}
+
 /** How many paragraphs `parseDocument` reads from an element (tables and contents lists included). */
 function paragraphCount(element: ApiStructuralElement): number {
   if (element.paragraph) {
@@ -291,7 +305,7 @@ function parseParagraph(element: ApiStructuralElement, paragraphIndex: number, d
       }
       if (content) {
         segments.push({ apiStart: partStart, textStart: text.length, length: content.length, text: true });
-        pieces.push({ text: content, format: formatOf(part.textRun.textStyle) });
+        pieces.push({ text: content, format: { ...formatOf(part.textRun.textStyle), ...suggestedEditOf(part.textRun) } });
         text += content;
       }
       if (trailingNewline) {

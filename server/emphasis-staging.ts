@@ -1,14 +1,29 @@
-import { carryEmphasis, normalizeEmphasis, parseEmphasis, sliceEmphasis, type EmphasisSpan, type SuggestionEmphasis } from "../src/emphasis";
+import { carryEmphasis, hasEmphasis, normalizeEmphasis, parseEmphasis, resolveSuggestedEdits, sliceEmphasis, withoutSuggestedEdits, type EmphasisSpan, type SuggestionEmphasis } from "../src/emphasis";
 
 /**
  * A string the AI quoted or wrote, with emphasis markers parsed out: trimmed
- * plain text plus spans rebased to it, and whether markers were present.
+ * plain text plus spans rebased to it, and whether formatting markers were
+ * present. Suggested-edit markers ({++…++}, {--…--}) are parsed out like the
+ * rest, but they are the document's state, not formatting the AI asks for, so
+ * they alone do not make the emphasis explicit.
  */
 export function parseQuotedText(value: unknown): { text: string; spans: EmphasisSpan[]; marked: boolean } {
-  const parsed = parseEmphasis(String(value ?? ""));
+  return trimmedQuote(parseEmphasis(String(value ?? "")));
+}
+
+/**
+ * A replacement the AI wrote: as `parseQuotedText`, with any suggested-edit
+ * markers resolved the only way a replacement can mean them, as the text reads
+ * once those suggestions are accepted (no host can leave one pending).
+ */
+export function parseQuotedReplacement(value: unknown): { text: string; spans: EmphasisSpan[]; marked: boolean } {
+  return trimmedQuote(resolveSuggestedEdits(parseEmphasis(String(value ?? ""))));
+}
+
+function trimmedQuote(parsed: { text: string; spans: EmphasisSpan[] }): { text: string; spans: EmphasisSpan[]; marked: boolean } {
   const leading = parsed.text.length - parsed.text.trimStart().length;
   const text = parsed.text.trim();
-  return { text, spans: sliceEmphasis(parsed.spans, leading, leading + text.length), marked: parsed.spans.length > 0 };
+  return { text, spans: sliceEmphasis(parsed.spans, leading, leading + text.length), marked: parsed.spans.some((span) => hasEmphasis(withoutSuggestedEdits(span))) };
 }
 
 /**

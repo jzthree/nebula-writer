@@ -10,11 +10,22 @@
  * The model quotes originals and writes replacements with the same markers,
  * and `parseEmphasis` turns them back into plain text plus spans that the
  * hosts (Word, the web editor, the DOCX export) apply as real formatting.
+ *
+ * Pending suggested edits a document holds (Google Docs' Suggesting mode)
+ * ride along the same way, so the model can tell them from accepted text:
+ *
+ *   {++suggested insertion++}   {--suggested deletion--}
+ *
+ * Both are in the document's text (it reads them inline, as Docs does), so a
+ * quote that spans one matches with them; they are the document's state, not
+ * formatting, and no host applies them (see `resolveSuggestedEdits`).
  */
 
 import { wordDiffSegments } from "./wordDiff";
 
-export type EmphasisKind = "bold" | "italic" | "underline" | "strike" | "superscript" | "subscript" | "highlight";
+export type EmphasisKind = "bold" | "italic" | "underline" | "strike" | "superscript" | "subscript" | "highlight" | SuggestedEditKind;
+/** A pending suggested edit in the document: text it would add, or text it would remove. */
+export type SuggestedEditKind = "suggestedInsertion" | "suggestedDeletion";
 /** Formatting that carries a value (a #RRGGBB colour) rather than being on or off. */
 export type EmphasisValueKey = "color" | "highlightColor";
 
@@ -31,6 +42,10 @@ export interface EmphasisFormat {
   highlightColor?: string;
   /** #RRGGBB text colour when it is not the automatic/black default. */
   color?: string;
+  /** Text a pending suggestion would add: in the document, not yet accepted. */
+  suggestedInsertion?: boolean;
+  /** Text a pending suggestion would remove: still in the document. */
+  suggestedDeletion?: boolean;
 }
 
 /** A run of text with uniform emphasis; offsets are character offsets in the plain text. */
@@ -45,7 +60,8 @@ export interface SuggestionEmphasis {
   replacement: EmphasisSpan[];
 }
 
-export const EMPHASIS_KINDS: EmphasisKind[] = ["bold", "italic", "underline", "strike", "superscript", "subscript", "highlight"];
+export const EMPHASIS_KINDS: EmphasisKind[] = ["bold", "italic", "underline", "strike", "superscript", "subscript", "highlight", "suggestedInsertion", "suggestedDeletion"];
+export const SUGGESTED_EDIT_KINDS: SuggestedEditKind[] = ["suggestedInsertion", "suggestedDeletion"];
 export const EMPHASIS_VALUE_KEYS: EmphasisValueKey[] = ["color", "highlightColor"];
 
 /** Markers for the on/off kinds written inline (superscript and subscript use tags). */
@@ -65,6 +81,12 @@ export const EMPHASIS_NOTATION_NOTE =
   + "{color=#C00000}coloured text{/color}, {bg=#00FFFF}text on a coloured highlight{/bg}, x{sup}2{/sup} superscript and H{sub}2{/sub}O subscript. "
   + "Quote original text with the markers exactly as shown, and use the same markers in replacements to keep, add, or remove formatting "
   + "(a replacement without markers where the original had them removes the formatting).";
+
+/** For prompts, only when the document holds pending suggested edits. */
+export const SUGGESTED_EDIT_NOTATION_NOTE =
+  "The document holds pending suggested edits (Google Docs suggestions nobody has accepted or rejected yet), shown as {++suggested insertion++} and {--suggested deletion--}: "
+  + "both are in the document's text, so a quote that spans one copies it with its markers exactly as shown. "
+  + "Writer cannot create, accept or reject a suggestion: a change over one replaces it, so write the replacement as the passage should finally read, without these markers.";
 
 const HEX_COLOR = /^#[0-9A-F]{6}$/;
 
@@ -138,6 +160,58 @@ export function formatOf(span: EmphasisFormat | null | undefined): EmphasisForma
 
 export function hasEmphasis(format: EmphasisFormat | null | undefined): boolean {
   return EMPHASIS_KINDS.some((kind) => Boolean(format?.[kind])) || EMPHASIS_VALUE_KEYS.some((key) => Boolean(normalizeColor(format?.[key])));
+}
+
+/** Whether any span marks a pending suggested edit. */
+export function hasSuggestedEdits(spans: EmphasisFormat[] | null | undefined): boolean {
+  return (spans ?? []).some((span) => SUGGESTED_EDIT_KINDS.some((kind) => span[kind]));
+}
+
+/** The formatting proper: the format less its suggested-edit kinds (which no host applies). */
+export function withoutSuggestedEdits(format: EmphasisFormat | null | undefined): EmphasisFormat {
+  const clean = formatOf(format);
+  for (const kind of SUGGESTED_EDIT_KINDS) {
+    delete clean[kind];
+  }
+  return clean;
+}
+
+/** Only the suggested-edit kinds of a format. */
+function suggestedEditsOf(format: EmphasisFormat | null | undefined): EmphasisFormat {
+  const edits: EmphasisFormat = {};
+  for (const kind of SUGGESTED_EDIT_KINDS) {
+    if (format?.[kind]) {
+      edits[kind] = true;
+    }
+  }
+  return edits;
+}
+
+/**
+ * Text the model wrote with suggested-edit markers, as it reads once those
+ * suggestions are accepted: suggested deletions dropped, suggested insertions
+ * kept as plain text, the rest of the emphasis moved to match. A replacement
+ * cannot leave a suggestion pending (no host can create one), so this is the
+ * only reading of markers in a replacement.
+ */
+export function resolveSuggestedEdits(parsed: { text: string; spans: EmphasisSpan[] }): { text: string; spans: EmphasisSpan[] } {
+  if (!hasSuggestedEdits(parsed.spans)) {
+    return parsed;
+  }
+  const spans = normalizeEmphasis(parsed.spans);
+  const cuts = spans.filter((span) => span.suggestedDeletion);
+  const shift = (offset: number) => cuts.reduce((sum, cut) => sum + Math.max(0, Math.min(cut.end, offset) - cut.start), 0);
+  let text = "";
+  let cursor = 0;
+  for (const cut of cuts) {
+    text += parsed.text.slice(cursor, cut.start);
+    cursor = cut.end;
+  }
+  text += parsed.text.slice(cursor);
+  const kept = spans
+    .filter((span) => !span.suggestedDeletion)
+    .map((span) => ({ ...withoutSuggestedEdits(span), start: span.start - shift(span.start), end: span.end - shift(span.end) }));
+  return { text, spans: normalizeEmphasis(kept) };
 }
 
 export function sameFormat(left: EmphasisFormat | null | undefined, right: EmphasisFormat | null | undefined): boolean {
@@ -226,7 +300,8 @@ export function bridgeEmphasisGaps(text: string, spans: EmphasisSpan[] | null | 
   const result: EmphasisSpan[] = [];
   for (const span of normalizeEmphasis(spans)) {
     const last = result[result.length - 1];
-    if (last && sameFormat(last, span) && /^[^\S\n]*$/.test(text.slice(last.end, span.start))) {
+    // A suggested edit covers exactly its own text: the space between two is not suggested.
+    if (last && sameFormat(last, span) && !hasSuggestedEdits([span]) && /^[^\S\n]*$/.test(text.slice(last.end, span.start))) {
       last.end = span.end;
     } else {
       result.push({ ...span });
@@ -257,6 +332,12 @@ export function uniformEmphasis(spans: EmphasisSpan[] | null | undefined, start:
 function markerSequence(format: EmphasisFormat): string[][] {
   const clean = formatOf(format);
   const pairs: string[][] = [];
+  if (clean.suggestedDeletion) {
+    pairs.push(["{--", "--}"]);
+  }
+  if (clean.suggestedInsertion) {
+    pairs.push(["{++", "++}"]);
+  }
   if (clean.color) {
     pairs.push([`{color=${clean.color}}`, "{/color}"]);
   }
@@ -317,18 +398,21 @@ function formatRuns(text: string, spans: EmphasisSpan[] | null | undefined, offs
       push(text.slice(cursor, span.start), {});
     }
     const format = formatOf(span);
-    // Formatted pieces per line; edge whitespace goes to the plain side.
+    // Formatted pieces per line; edge whitespace goes to the plain side,
+    // except that a suggested edit keeps its spaces and line breaks (they are
+    // part of what it adds or removes).
+    const edges = suggestedEditsOf(format);
     const piece = text.slice(span.start, span.end);
     const lines = piece.split("\n");
     lines.forEach((line, index) => {
       const leading = line.length - line.trimStart().length;
       const trailing = line.length - line.trimEnd().length;
       const core = line.slice(leading, line.length - trailing);
-      push(line.slice(0, leading), {});
+      push(line.slice(0, leading), edges);
       push(core, format);
-      push(line.slice(line.length - trailing), {});
+      push(line.slice(line.length - trailing), edges);
       if (index < lines.length - 1) {
-        push("\n", {});
+        push("\n", edges);
       }
     });
     cursor = span.end;
@@ -374,7 +458,7 @@ export function renderEmphasisPerWord(text: string, spans: EmphasisSpan[] | null
 /* Parsing: marked text -> plain text + spans                                */
 /* ------------------------------------------------------------------------- */
 
-type TagKind = "color" | "bg" | "sup" | "sub";
+type TagKind = "color" | "bg" | "sup" | "sub" | "ins" | "del";
 
 interface MarkerToken {
   index: number;
@@ -393,6 +477,13 @@ function tokenizeMarkers(marked: string): MarkerToken[] {
   while (index < marked.length) {
     const char = marked[index];
     const next = marked[index + 1];
+    // Suggested edits: {++inserted++} and {--deleted--}, paired like tags.
+    const edit = marked.startsWith("{++", index) || marked.startsWith("++}", index) ? "ins" : marked.startsWith("{--", index) || marked.startsWith("--}", index) ? "del" : null;
+    if (edit) {
+      tokens.push({ index, kind: edit === "ins" ? "suggestedInsertion" : "suggestedDeletion", length: 3, role: "literal", tag: { name: edit, closing: char !== "{", value: null } });
+      index += 3;
+      continue;
+    }
     if (char === "{") {
       const tag = TAG.exec(marked.slice(index, index + 20));
       const closing = tag?.[1] === "/";

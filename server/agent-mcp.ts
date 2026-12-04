@@ -37,7 +37,7 @@ const TOOLS: Array<{ definition: ToolDefinition; handler: ToolHandler }> = [
   {
     definition: {
       name: "writer_read_document",
-      description: "Read a window of the document under revision. Returns { text, offset, limit, totalLength }. Inline emphasis appears as markers: **bold**, *italic*, __underline__, ==highlight==. Call repeatedly with increasing offset to read long documents in slices. Read as much as the instruction needs: the whole document is fair game whenever the passage in scope does not tell you enough.",
+      description: "Read a window of the document under revision. Returns { text, offset, limit, totalLength }. Inline emphasis appears as markers: **bold**, *italic*, __underline__, ==highlight==; pending suggested edits (Google Docs suggestions not yet accepted or rejected) appear as {++inserted++} and {--deleted--}. Call repeatedly with increasing offset to read long documents in slices. Read as much as the instruction needs: the whole document is fair game whenever the passage in scope does not tell you enough.",
       inputSchema: {
         type: "object",
         properties: {

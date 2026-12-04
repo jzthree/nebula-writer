@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AiDocumentImage, AiRequest, AiSuggestion } from "../src/shared";
 import { suggestionAnchorFor } from "../src/shared";
-import { parseQuotedText, sameEmphasisSpans, stagedEmphasis } from "./emphasis-staging";
+import { parseQuotedReplacement, parseQuotedText, sameEmphasisSpans, stagedEmphasis } from "./emphasis-staging";
 import { importImageFile } from "./image-files";
 import { repairAnchor } from "./anchor-repair";
 import { cleanGrid, documentTableLabel, sameGrid, type DocumentTable, type TableAction } from "../src/tables";
@@ -258,7 +258,7 @@ export function validateSuggestionCandidate(
   request: Pick<AiRequest, "mode" | "documentText" | "selection" | "documentEmphasis">
 ): SuggestionValidation {
   const quotedOriginal = parseQuotedText(item.original);
-  const quotedReplacement = parseQuotedText(item.replacement);
+  const quotedReplacement = parseQuotedReplacement(item.replacement);
   const original = quotedOriginal.text;
   const replacement = quotedReplacement.text;
   const advisory = item.commentOnly === true;

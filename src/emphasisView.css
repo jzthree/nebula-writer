@@ -1,3 +1,7 @@
 /* A document's own text colour in a suggestion (emphasisView.tsx): the variant made readable on the light or the
    dark surface, picked by the colour scheme the pane is showing (a pane forced light stays light). */
 .doc-color { color: light-dark(var(--doc-color-light), var(--doc-color-dark)); }
+
+/* A pending suggested edit the document holds (Google Docs' Suggesting mode), as Docs shows it. */
+.doc-suggested-insertion { color: light-dark(#137333, #81c995); text-decoration: underline; text-decoration-color: currentColor; }
+.doc-suggested-deletion { color: light-dark(#b3261e, #f2b8b5); text-decoration: line-through; }

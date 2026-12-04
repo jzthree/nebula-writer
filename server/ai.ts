@@ -8,8 +8,8 @@ import { type AiConversationTurn, type AiModelOptions, AI_CONTEXT_CHAR_LIMIT, ty
 
 import { describeDocumentComments, suggestionAnchorFor } from "../src/shared";
 import { matchCommentsToSelection } from "../src/commentMatching";
-import { EMPHASIS_NOTATION_NOTE, renderEmphasis } from "../src/emphasis";
-import { parseQuotedText, sameEmphasisSpans, stagedEmphasis } from "./emphasis-staging";
+import { EMPHASIS_NOTATION_NOTE, hasSuggestedEdits, renderEmphasis, SUGGESTED_EDIT_NOTATION_NOTE } from "../src/emphasis";
+import { parseQuotedReplacement, parseQuotedText, sameEmphasisSpans, stagedEmphasis } from "./emphasis-staging";
 import { cliEnablementDiagnostic, cliTimeoutMs, formatCliTimeout, isCliExecutionEnabled, resolveCliCommand, type CliProviderName } from "./cli-runtime";
 import { elideLongPayloads, STDERR_TAIL_CHARS } from "./cli-output";
 export { elideLongPayloads } from "./cli-output";
@@ -257,7 +257,7 @@ export const AI_RESPONSE_SCHEMA = {
           original: {
             type: "string",
             minLength: 1,
-            description: "Exact source text copied verbatim from the provided Text block, including any emphasis markers (**bold**, *italic*, __underline__, ==highlight==) exactly as shown."
+            description: "Exact source text copied verbatim from the provided Text block, including any emphasis markers (**bold**, *italic*, __underline__, ==highlight==) and suggested-edit markers ({++inserted++}, {--deleted--}) exactly as shown."
           },
           replacement: {
             type: "string",
@@ -1093,6 +1093,7 @@ export function buildAgentTaskPrompt(request: AiRequest, run: Pick<AgentRunConte
     "",
     `The document is ${request.documentText.length.toLocaleString()} characters long.`,
     EMPHASIS_NOTATION_NOTE,
+    ...(hasSuggestedEdits(request.documentEmphasis) ? [SUGGESTED_EDIT_NOTATION_NOTE] : []),
     ...(request.mode === "selection"
       ? selectionText.length <= AGENT_SELECTION_INLINE_LIMIT
         ? [
@@ -1355,6 +1356,7 @@ export function buildCliPrompt(request: AiRequest, options: CliPromptOptions = {
     "Every suggestion must use exact text from the document: normally from the Text block (the user's current focus).",
     "Set original to a verbatim substring of the source text. Do not paraphrase original.",
     EMPHASIS_NOTATION_NOTE,
+    ...(hasSuggestedEdits(request.documentEmphasis) ? [SUGGESTED_EDIT_NOTATION_NOTE] : []),
     "When a Document context block is present, the Text block is the user's selection: what they were looking at when they asked. Decide from the instruction what the request is about. A request about that passage is answered inside it; a request about the document as a whole — its argument, flow, structure, consistency — is answered across the whole Document context, with edits staged wherever they are needed (originals copied verbatim from wherever they sit). Never ask the user to select more text: you already have the whole document.",
     "Avoid generic repeated source-text targets such as headings, \"Rationale.\", \"Preliminary studies.\", or one-word placeholders by themselves; include nearby unique context in original so the DOCX review export can place the suggestion in the intended section.",
     "Do not edit Writer display metadata such as \"DOCX image preview unavailable\" placeholders; those mark preserved DOCX media and should remain untouched.",
@@ -3221,7 +3223,7 @@ function normalizeSuggestion(item: Partial<AiSuggestion>, request: AiRequest): {
     return verdict.ok ? { suggestion: verdict.suggestion } : { skipped: "table" };
   }
   const quotedOriginal = parseQuotedText(item.original);
-  const quotedReplacement = parseQuotedText(item.replacement);
+  const quotedReplacement = parseQuotedReplacement(item.replacement);
   const original = quotedOriginal.text;
   let replacement = quotedReplacement.text;
   let deletionRescued = false;

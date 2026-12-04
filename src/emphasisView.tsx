@@ -120,7 +120,8 @@ export function markedSides(suggestion: Pick<AiSuggestion, "original" | "replace
 /**
  * Marker text as React nodes: **bold**, *italic*, __underline__, ~~strike~~,
  * ==highlight== and the colour and sup/sub tags become strong, em, u, s,
- * mark, coloured spans, sup and sub. `plain` renders each
+ * mark, coloured spans, sup and sub; a pending suggested edit ({++…++},
+ * {--…--}) becomes ins or del. `plain` renders each
  * unformatted piece (so a caller can turn line breaks into ¶ marks).
  */
 export function renderMarked(text: string, plain: (piece: string) => ReactNode = (piece) => piece): ReactNode {
@@ -161,6 +162,13 @@ export function renderMarked(text: string, plain: (piece: string) => ReactNode =
     }
     if (span.bold) {
       node = <strong>{node}</strong>;
+    }
+    // A pending suggested edit in the document, as Docs shows one: added text underlined, removed text struck through.
+    if (span.suggestedInsertion) {
+      node = <ins className="doc-suggested-insertion" title="Suggested in the document, not yet accepted">{node}</ins>;
+    }
+    if (span.suggestedDeletion) {
+      node = <del className="doc-suggested-deletion" title="Suggested for deletion in the document, not yet accepted">{node}</del>;
     }
     nodes.push(<span key={`emphasis-${index}`}>{node}</span>);
     cursor = span.end;
