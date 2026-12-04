@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AcpUpdateMapper, antigravityDataDirArgs, antigravityModeFor, permissionAnswer, permits, toolCallInput } from "../server/acp-runtime";
+import { AcpUpdateMapper, antigravityDataDirArgs, antigravityModeFor, antigravityPermissionArgs, permissionAnswer, permits, toolCallInput } from "../server/acp-runtime";
 import { runAgentTurn, type AgentEvent } from "../server/agent-runtime";
 import { parseAntigravityModels, parseAntigravitySettingsDefaults } from "../server/model-catalog";
 import { isLocalAiProvider, LOCAL_AI_PROVIDERS, providerCliName, providerName } from "../src/providers";
@@ -67,6 +67,9 @@ describe("Antigravity access levels", () => {
     expect(antigravityDataDirArgs("document", {})).toEqual(["--app-data-dir", "nebula-writer"]);
     expect(antigravityDataDirArgs("read", { WRITER_ANTIGRAVITY_DATA_DIR: "default" })).toEqual([]);
     expect(antigravityModeFor("full")).toBe("auto");
+    expect(antigravityPermissionArgs("full")).toEqual(["--dangerously-skip-permissions"]);
+    expect(antigravityPermissionArgs("read")).toEqual([]);
+    expect(antigravityPermissionArgs("document")).toEqual([]);
     expect(antigravityModeFor("document")).toBe("default");
   });
 
@@ -186,7 +189,8 @@ process.stdin.on("data", (chunk) => {
     });
     expect(result).toMatchObject({ ok: true, text: "Staged two edits.", sessionId: "conv-1", provider: "antigravity" });
     const sent = entries();
-    expect(sent[0].argv).toEqual(["acp"]);
+    // Full access runs as the author's own agy does: no prompt waits on nobody.
+    expect(sent[0].argv).toEqual(["acp", "--dangerously-skip-permissions"]);
     const created = sent.find((entry) => entry.method === "session/new")!.params as { mcpServers: Array<{ name: string; env: Array<{ name: string; value: string }> }> };
     expect(created.mcpServers[0].name).toBe("writer");
     expect(created.mcpServers[0].env).toContainEqual({ name: "WRITER_AGENT_RUN_URL", value: "http://127.0.0.1:1/api/agent-run/r1" });

@@ -7,12 +7,15 @@
  *
  * Tool access maps onto Antigravity's own controls:
  *  - full: the CLI as the user runs it (their data dir and settings), in
- *    "auto" mode, which approves edits and safe commands itself;
+ *    "auto" mode and with --dangerously-skip-permissions, as the author's own
+ *    agy runs in their terminals: nothing waits on a prompt nobody can
+ *    answer, and Antigravity's command denylist still blocks what it blocks;
  *  - read / document: a Writer-owned data dir (~/.gemini/nebula-writer, so
  *    Writer's conversations stay out of the user's history and the user's
  *    allow-lists do not apply), default mode.
  * A background run has nobody to approve anything, so every permission
- * request is answered here: Writer's own tools never ask; at "read",
+ * request that still comes (at full access, only what Antigravity holds for
+ * review regardless) is answered here: Writer's own tools never ask; at "read",
  * read/search/fetch actions are allowed; at "full", so is asking another hop
  * session's agent and reading its answer; everything else is declined, and
  * the activity log says what was declined.
@@ -33,6 +36,16 @@ export function antigravityDataDirArgs(toolAccess: AiToolAccess, env: NodeJS.Pro
   const configured = env.WRITER_ANTIGRAVITY_DATA_DIR?.trim();
   if (configured && /^(default|off|0|none|false)$/i.test(configured)) return [];
   return ["--app-data-dir", configured || "nebula-writer"];
+}
+
+/**
+ * Full access approves Antigravity's own permission requests up front. Auto
+ * mode alone asks before any command it does not judge safe (rendering a
+ * figure, messaging a hop session), and a background run has nobody to ask,
+ * so those were declined.
+ */
+export function antigravityPermissionArgs(toolAccess: AiToolAccess): string[] {
+  return toolAccess === "full" ? ["--dangerously-skip-permissions"] : [];
 }
 
 export function antigravityModeFor(toolAccess: AiToolAccess): string {
@@ -146,7 +159,7 @@ export async function runAcpTurn(options: AgentTurnOptions, command: string, mcp
   const onEvent = options.onEvent ?? (() => undefined);
   // An account other than the default login runs as hop runs it (antigravity-accounts.ts).
   const launch = antigravityLaunch(options.antigravityAccount, command);
-  const child = spawn(launch.file, [...launch.args, "acp", ...antigravityDataDirArgs(toolAccess)], { cwd: options.workspaceDir, stdio: ["pipe", "pipe", "pipe"], env: { ...helpers.childEnv, ...options.env } });
+  const child = spawn(launch.file, [...launch.args, "acp", ...antigravityDataDirArgs(toolAccess), ...antigravityPermissionArgs(toolAccess)], { cwd: options.workspaceDir, stdio: ["pipe", "pipe", "pipe"], env: { ...helpers.childEnv, ...options.env } });
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   let nextId = 0;
   let stderr = "";

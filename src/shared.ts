@@ -16,7 +16,7 @@ export type LocalAiProviderName = "codex" | "claude" | "antigravity";
  */
 export type AiToolAccess = "document" | "read" | "full";
 export const AI_TOOL_ACCESS_LEVELS: ReadonlyArray<{ id: AiToolAccess; label: string; detail: string }> = [
-  { id: "full", label: "Everything your CLI has", detail: "Web, files, shell, and your own MCP servers, exactly as your CLI's permission settings allow. The document is still only edited through Writer's review queue." },
+  { id: "full", label: "Everything your CLI has", detail: "Web, files, shell, and your own MCP servers, as your CLI runs them. Nobody is there to answer a permission prompt, so Claude's auto mode decides each action and Antigravity runs without asking (its denylist still applies). The document is still only edited through Writer's review queue." },
   { id: "read", label: "Document + web and read-only files", detail: "Writer's document tools plus web search/fetch and read-only file access. Nothing can write or run commands." },
   { id: "document", label: "Document only", detail: "Only Writer's document tools. No web, no files, no shell." }
 ];
