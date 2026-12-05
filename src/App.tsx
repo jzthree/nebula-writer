@@ -68,7 +68,7 @@ import { DownloadableImage, imageFileName } from "./imageDownload";
 import { isLocalAiProvider, LOCAL_AI_PROVIDER_INFO, LOCAL_AI_PROVIDERS, providerName } from "./providers";
 import { ConversationSync, type ConversationState } from "./conversationSync";
 import { markedSides, renderMarked } from "./emphasisView";
-import { EditedParagraph, useParagraphPreviewSwitch } from "./editedParagraph";
+import { EditedParagraph, offersParagraphPreview, useParagraphPreviewSwitch } from "./editedParagraph";
 import { applySuggestion, centerEditorRange, centerSuggestionTarget, editorEmphasisSpans, editorParagraphPreview, findSuggestionMatch, findSuggestionRange, findTextRange, getSelectionContext, anchorEditorSelection, replacementEmphasis, leadingAnchorContext, materializeSourceTrackedChanges, normalizeText, primeSuggestionRangeCache, readEditorTables, replacementToContent, revertImageSuggestion, revertTableSuggestion, selectSuggestionTarget, suggestionsFromSuggestionMarks, trailingAnchorContext } from "./editorOps";
 import { joinHeldMessages, selectionExcerpt, steerMessageBody, type HeldMessage } from "./steerMessage";
 import { pastedFiles } from "./clipboardFiles";
@@ -379,10 +379,10 @@ function DecidedChange({ suggestion }: { suggestion: AiSuggestion }) {
   );
 }
 
-/** A pending change in its paragraph, as the paragraph would read once accepted; one switch opens it on every card. */
+/** A pending change in its paragraph, as the paragraph would read once accepted, for a change longer than a sentence; one switch opens it on every card. */
 function SuggestionParagraphPreview(props: { editor: Editor; suggestion: AiSuggestion; shown: boolean; onToggle: () => void }) {
   const { suggestion } = props;
-  if (suggestion.commentOnly || suggestion.kind === "image" || suggestion.kind === "table") {
+  if (!offersParagraphPreview(suggestion)) {
     return null;
   }
   const preview = props.shown ? editorParagraphPreview(props.editor, suggestion) : null;

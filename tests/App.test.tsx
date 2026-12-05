@@ -556,17 +556,36 @@ describe("App suggestion review", () => {
     expect(text).toContain("Figure 1. Enrollment by site.");
   });
 
-  it("previews a pending change in its paragraph, as the paragraph would read once accepted", async () => {
+  it("previews a pending change in its paragraph, as the paragraph would read once accepted, when it runs past one sentence", async () => {
+    vi.mocked(requestAiSuggestion).mockResolvedValueOnce({
+      provider: "codex",
+      message: "Two edits",
+      suggestions: [
+        {
+          id: "suggestion-1", title: "Tighten sentence", rationale: "Tightens the opening sentence.", confidence: 0.9, target: "global", status: "pending",
+          original: "This is a local-first writing workspace for revising DOCX documents with AI.",
+          replacement: "This local-first workspace revises DOCX documents with AI."
+        },
+        {
+          id: "suggestion-2", title: "Tighten opening", rationale: "Tightens the opening.", confidence: 0.9, target: "global", status: "pending",
+          original: "This is a local-first writing workspace for revising DOCX documents with AI. Select a sentence or paragraph",
+          replacement: "This local-first workspace revises DOCX documents with AI. Select a passage"
+        }
+      ]
+    });
     render(<App />);
     fireEvent.change(screen.getByLabelText("AI instruction"), { target: { value: "Make the opening shorter" } });
     fireEvent.click(screen.getByRole("button", { name: "Send revision request" }));
-    const card = await screen.findByRole("button", { name: "Jump to proposed change: Tighten sentence" });
+    const oneSentence = await screen.findByRole("button", { name: "Jump to proposed change: Tighten sentence" });
+    // A change within one sentence reads well enough in its card.
+    expect(within(oneSentence).queryByRole("button", { name: /Preview paragraph/ })).toBeNull();
+    const card = screen.getByRole("button", { name: "Jump to proposed change: Tighten opening" });
     const previewOf = () => within(card).queryByRole("group", { name: "The paragraph as it would read after this change" });
     expect(previewOf()).toBeNull();
 
     fireEvent.click(within(card).getByRole("button", { name: /Preview paragraph/ }));
-    expect(previewOf()!.textContent).toBe("This local-first workspace revises DOCX documents with AI. Select a sentence or paragraph, ask for a change, and review the proposed edit before accepting it.");
-    expect(within(previewOf()!).getByText("This local-first workspace revises DOCX documents with AI.").closest("mark")).not.toBeNull();
+    expect(previewOf()!.textContent).toBe("This local-first workspace revises DOCX documents with AI. Select a passage, ask for a change, and review the proposed edit before accepting it.");
+    expect(within(previewOf()!).getByText("This local-first workspace revises DOCX documents with AI. Select a passage").closest("mark")).not.toBeNull();
     // Previewing leaves the document as it is.
     expect(document.querySelector(".tiptap")?.textContent).toContain("This is a local-first writing workspace for revising DOCX documents with AI.");
 

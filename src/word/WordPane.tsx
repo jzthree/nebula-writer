@@ -1,5 +1,5 @@
 import { markedSides, renderMarked } from "../emphasisView";
-import { EditedParagraph, useParagraphPreviewSwitch, type ParagraphPreview } from "../editedParagraph";
+import { EditedParagraph, offersParagraphPreview, useParagraphPreviewSwitch, type ParagraphPreview } from "../editedParagraph";
 /**
  * Presentational layer of the Word task pane, chat-style.
  *
@@ -1572,11 +1572,11 @@ function SuggestionText(props: { suggestion: AiSuggestion; expanded: boolean; on
   );
 }
 
-/** The card's change in its paragraph, as the paragraph would read after Apply; one switch opens it on every card. */
+/** The card's change in its paragraph, as the paragraph would read after Apply, for a change longer than a sentence; one switch opens it on every card. */
 function CardParagraphPreview(props: { suggestion: AiSuggestion }) {
   const previews = useContext(ParagraphPreviewContext);
   const { suggestion } = props;
-  if (suggestion.commentOnly || suggestion.kind === "image" || suggestion.kind === "table") {
+  if (!offersParagraphPreview(suggestion)) {
     return null;
   }
   const preview = previews.shown ? previews.previewOf(suggestion) : null;

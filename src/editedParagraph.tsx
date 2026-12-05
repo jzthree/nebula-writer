@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { renderMarked } from "./emphasisView";
+import { splitSentences } from "./sentences";
+import type { AiSuggestion } from "./shared";
+
+/**
+ * Whether a card offers its paragraph preview: only for a change that runs
+ * past one sentence, before or after. A change within one sentence reads well
+ * enough in the card itself.
+ */
+export function offersParagraphPreview(suggestion: Pick<AiSuggestion, "original" | "replacement" | "commentOnly" | "kind">): boolean {
+  if (suggestion.commentOnly || suggestion.kind === "image" || suggestion.kind === "table") {
+    return false;
+  }
+  return splitSentences(suggestion.original).length > 1 || splitSentences(suggestion.replacement).length > 1;
+}
 
 /**
  * The paragraph (or paragraphs) a change falls in, as the document reads

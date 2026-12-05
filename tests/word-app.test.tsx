@@ -28,6 +28,8 @@ const captured: {
 
 const ORIGINAL = "Chromatin accessibility is actually a very important determinant of gene regulation, and it is the case that many studies have looked at it.";
 const REPLACEMENT = "Chromatin accessibility is a key determinant of gene regulation, and many studies have examined it.";
+/** A change that runs past one sentence (the paragraph preview is offered only for those). */
+const SIGNIFICANCE_TWO_SENTENCES = "regulatory variation contributes substantially to disease risk. However, the mechanisms remain poorly understood";
 
 // Detached runs a reopened pane picks up: run id → the result the sidecar holds.
 const runs = vi.hoisted(() => ({ results: new Map<string, unknown>(), Gone: class RunGoneError extends Error {}, stopped: new Map<string, () => void>(), held: [] as Array<() => void> }));
@@ -211,7 +213,7 @@ vi.mock("../src/word/writerClient", () => ({
     }
     if (request.instruction.startsWith("Sections:")) {
       const first: AiSuggestion = { id: `g-${captured.requests.length}-1`, ref: "S1", title: "Tighten the opening claim", original: ORIGINAL, replacement: REPLACEMENT, rationale: "Removes hedging.", confidence: 0.8, target: request.mode, range: null, status: "pending" };
-      const second: AiSuggestion = { id: `g-${captured.requests.length}-2`, ref: "S2", title: "Sharpen the innovation claim", original: "which has not been done before to our knowledge", replacement: "which no prior study has attempted", rationale: "Direct.", confidence: 0.7, target: request.mode, range: null, status: "pending" };
+      const second: AiSuggestion = { id: `g-${captured.requests.length}-2`, ref: "S2", title: "Sharpen the innovation claim", original: SIGNIFICANCE_TWO_SENTENCES, replacement: "regulatory variation shapes disease risk. Its mechanisms remain poorly understood", rationale: "Direct.", confidence: 0.7, target: request.mode, range: null, status: "pending" };
       const third: AiSuggestion = { id: `g-${captured.requests.length}-3`, ref: "S3", title: "Note on pitfalls", original: "Potential pitfalls include batch effects", replacement: "Potential pitfalls include batch effects", rationale: "Consider naming the mitigation.", confidence: 0.6, target: request.mode, range: null, status: "pending", commentOnly: true };
       return {
         ai: { message: "## Significance\nTwo claims were softer than the data supports.\n[S1]\n[S2]\n## Approach\n[S3]", provider: request.provider, suggestions: [first, second, third] },
@@ -433,33 +435,33 @@ describe("Word task pane", () => {
     expect(screen.getByText(/Applied as a tracked change/)).toBeInTheDocument();
   });
 
-  it("previews a card's change in its paragraph, as the paragraph would read after Apply, on every card at once", async () => {
+  it("previews a change longer than a sentence in its paragraph, as the paragraph would read after Apply, on every such card at once", async () => {
     await renderPane();
     send("Sections: review the aims.");
     await waitFor(() => expect(screen.getByText("Tighten the opening claim")).toBeInTheDocument());
-    const first = screen.getByLabelText("Suggestion: Tighten the opening claim");
-    const second = screen.getByLabelText("Suggestion: Sharpen the innovation claim");
+    const oneSentence = screen.getByLabelText("Suggestion: Tighten the opening claim");
+    const twoSentences = screen.getByLabelText("Suggestion: Sharpen the innovation claim");
     const advisory = screen.getByLabelText("Suggestion: Note on pitfalls");
     const previewOf = (card: HTMLElement) => within(card).queryByRole("group", { name: "The paragraph as it would read after this change" });
-    expect(previewOf(first)).toBeNull();
-    // An advisory note changes no text, so it has nothing to preview.
+    // A change within one sentence reads well enough in its card; an advisory note changes no text.
+    expect(within(oneSentence).queryByRole("button", { name: /Preview paragraph/ })).toBeNull();
     expect(within(advisory).queryByRole("button", { name: /Preview paragraph/ })).toBeNull();
+    expect(previewOf(twoSentences)).toBeNull();
 
-    fireEvent.click(within(first).getByRole("button", { name: /Preview paragraph/ }));
+    fireEvent.click(within(twoSentences).getByRole("button", { name: /Preview paragraph/ }));
     const paragraphOf = (passage: string) => mock.paragraphs.find((entry) => entry.text.includes(passage))!.text;
-    expect(previewOf(first)!.textContent).toBe(paragraphOf(ORIGINAL).replace(ORIGINAL, REPLACEMENT));
-    expect(within(previewOf(first)!).getByText(REPLACEMENT).closest("mark")).not.toBeNull();
-    // One switch for every card.
-    const innovation = "which has not been done before to our knowledge";
-    expect(previewOf(second)!.textContent).toBe(paragraphOf(innovation).replace(innovation, "which no prior study has attempted"));
+    const replacement = "regulatory variation shapes disease risk. Its mechanisms remain poorly understood";
+    expect(previewOf(twoSentences)!.textContent).toBe(paragraphOf(SIGNIFICANCE_TWO_SENTENCES).replace(SIGNIFICANCE_TWO_SENTENCES, replacement));
+    expect(within(previewOf(twoSentences)!).getByText(replacement).closest("mark")).not.toBeNull();
+    // The switch opens no preview on a one-sentence card.
+    expect(previewOf(oneSentence)).toBeNull();
     // Previewing changes nothing in the document; the switch is remembered.
-    expect(mock.text).toContain(ORIGINAL);
+    expect(mock.text).toContain(SIGNIFICANCE_TWO_SENTENCES);
     expect(window.localStorage.getItem("nebula-writer:paragraph-preview")).toBe("1");
 
-    fireEvent.click(within(second).getByRole("button", { name: /Hide paragraph/ }));
-    expect(previewOf(first)).toBeNull();
-    expect(previewOf(second)).toBeNull();
-    expect(within(first).getByRole("button", { name: /Preview paragraph/ })).toBeInTheDocument();
+    fireEvent.click(within(twoSentences).getByRole("button", { name: /Hide paragraph/ }));
+    expect(previewOf(twoSentences)).toBeNull();
+    expect(within(twoSentences).getByRole("button", { name: /Preview paragraph/ })).toBeInTheDocument();
   });
 
   it("reverts an applied suggestion from its card: the original comes back and the card is pending again", async () => {
@@ -1232,7 +1234,7 @@ describe("Word task pane", () => {
     fireEvent.click(screen.getByLabelText("Apply all 2 in Significance"));
     await waitFor(() => {
       expect(mock.text).toContain(REPLACEMENT);
-      expect(mock.text).toContain("which no prior study has attempted");
+      expect(mock.text).toContain("regulatory variation shapes disease risk. Its mechanisms remain poorly understood");
     }, { timeout: 8_000 });
     expect(mock.trackedChanges.length).toBeGreaterThanOrEqual(2);
     await waitFor(() => expect(screen.getByText(/Applied 2 suggestions as tracked changes/)).toBeInTheDocument());
