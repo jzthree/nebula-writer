@@ -1430,6 +1430,16 @@ export function App() {
     void ask({ instruction: next.text, focus: next.focus, selection: next.selection, into: null });
   }, [ask, steerRunning]);
 
+  /** The queued message, now, as another agent: the run it waits for keeps going. */
+  const sendQueuedInParallel = useCallback(() => {
+    const next = queuedRef.current;
+    if (!next) {
+      return;
+    }
+    clearQueue();
+    void ask({ instruction: next.text, focus: next.focus, selection: next.selection, into: null });
+  }, [ask]);
+
   const cancelQueued = useCallback(() => {
     clearQueue();
   }, []);
@@ -2318,6 +2328,7 @@ export function App() {
       onDiscuss={discuss}
       queued={queued ? { text: queued.text, passage: selectionExcerpt(queued.selection, 60) } : null}
       onSendQueuedNow={() => void sendQueuedNow()}
+      onSendQueuedInParallel={sendQueuedInParallel}
       onQueue={() => void queueTyped()}
       onCancelQueued={cancelQueued}
       onComment={comment}

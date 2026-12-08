@@ -196,6 +196,8 @@ export interface WordPaneProps {
   /** The message waiting for the turn to end, and the passage it goes with. */
   queued: { text: string; passage: string | null } | null;
   onSendQueuedNow: () => void;
+  /** The queued message, now, as another agent alongside the running turn (which keeps going). */
+  onSendQueuedInParallel: () => void;
   /** While a request runs: hold the typed message for the next turn instead of sending it into this one. */
   onQueue: () => void;
   onCancelQueued: () => void;
@@ -501,7 +503,8 @@ function WordPaneBody(props: WordPaneProps) {
         {props.queued ? (
           <div className="wp-queued" role="status">
             <span className="wp-queued-text" title={props.queued.passage ? `Goes with the passage selected when you wrote it: “${props.queued.passage}”` : undefined}>Queued: "{props.queued.text}"{props.queued.passage ? <> · on “{props.queued.passage}”</> : null}</span>
-            <button type="button" className="wp-text-button" onClick={props.onSendQueuedNow} title="Send it into the running turn now">Send now</button>
+            <button type="button" className="wp-text-button" onClick={props.onSendQueuedNow} title="Send it now, into the running turn; a turn that cannot take it is stopped, and it goes next">Send now</button>
+            {running ? <button type="button" className="wp-text-button" onClick={props.onSendQueuedInParallel} title="Start another agent on it now; the running turn keeps going">In parallel</button> : null}
             <button type="button" className="wp-icon-button tiny" onClick={props.onCancelQueued} aria-label="Discard the queued message" title="Discard"><X size={12} aria-hidden="true" /></button>
           </div>
         ) : null}

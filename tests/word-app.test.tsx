@@ -987,6 +987,33 @@ describe("Word task pane", () => {
     await waitFor(() => expect(screen.getByText("Stopped.")).toBeInTheDocument());
   });
 
+  it("In parallel on a queued message starts another agent on it now, and the running turn keeps going", async () => {
+    captured.steerOk = false;
+    await renderPane();
+    send("Stoppable: first request");
+    await waitFor(() => expect(screen.getByLabelText("Stop the request")).toBeInTheDocument());
+    mock.selectText(ORIGINAL);
+    send("meanwhile, check this claim");
+    await waitFor(() => expect(screen.getByText(/Queued: "meanwhile, check this claim"/)).toBeInTheDocument());
+    mock.setSelection(0);
+    fireEvent.click(screen.getByText("In parallel"));
+    await waitFor(() => expect(captured.requests.length).toBe(2));
+    const second = captured.requests[1];
+    expect(second.instruction).toBe("meanwhile, check this claim");
+    // With the passage it was written about, in a CLI session of its own, told what the running turn does.
+    expect(second.selection?.text).toBe(ORIGINAL);
+    expect(second.agentSessionId).toBeUndefined();
+    expect(second.parallelWork).toEqual([{ instruction: "Stoppable: first request", scope: expect.any(String) }]);
+    expect(captured.stops).toEqual([]);
+    expect(screen.queryByText(/Queued:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/can't take new input right now/)).not.toBeInTheDocument();
+    // It answers while the first turn is still at work.
+    await waitFor(() => expect(screen.getAllByText("Tighten the opening claim").length).toBeGreaterThan(0), { timeout: 3_000 });
+    expect(screen.getByLabelText("Stop the request")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Stop the request"));
+    await waitFor(() => expect(captured.stops).toEqual([captured.requests[0].runId]));
+  });
+
   it("a queued message goes with the passage selected when it was written, not the one selected when it goes out", async () => {
     captured.steerOk = false;
     await renderPane();
