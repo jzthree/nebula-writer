@@ -78,11 +78,11 @@ import {
   type SidecarStatus
 } from "./WordPane";
 import type { MockWordHost } from "./mockOffice";
-import { ConversationSync, type ConversationState } from "../conversationSync";
+import { ConversationSync, conversationTag, type ConversationState } from "../conversationSync";
 import { loadedEntryScript, reloadPaneIfOutdated, servedEntryScript } from "./paneUpdate";
 import { extensionHostIsOutdated, hostWantsReload, reloadHost } from "../gdocs/scriptBridge";
 import { readDocumentIdentity, type DocumentIdentity } from "./hostBridge";
-import { fetchConversationFromSidecar, resetConversationOnSidecar, writeConversationToSidecar } from "../sidecarClient";
+import { fetchConversationChangesFromSidecar, fetchConversationFromSidecar, resetConversationOnSidecar, writeConversationToSidecar, type StoredConversationChanges } from "../sidecarClient";
 
 interface ModelPreference {
   model: string | null;
@@ -166,6 +166,8 @@ interface PaneRun {
   scope: string | null;
   /** Started while another ran: its own CLI session, not the document's. */
   parallel: boolean;
+  /** Started in another pane on this document (another window): followed here, its result applied here too. */
+  following?: boolean;
   /** Messages sent into it, by the text the sidecar holds: one it never delivered comes back as that text. */
   steered: Map<string, HeldMessage>;
 }
@@ -389,7 +391,7 @@ export function App() {
   const requestBackgroundSnapshotRef = useRef<() => void>(() => undefined);
   const askRef = useRef<((overrides?: AskOverrides) => Promise<void>) | null>(null);
   const patchCardRef = useRef<((id: string, patch: Partial<CardState>) => void) | null>(null);
-  const resumeRunRef = useRef<((turn: Extract<ChatTurn, { role: "assistant" }>) => Promise<void>) | null>(null);
+  const resumeRunRef = useRef<((turn: Extract<ChatTurn, { role: "assistant" }>, options?: { following?: boolean }) => Promise<void>) | null>(null);
   const [queued, setQueued] = useState<QueuedMessage | null>(null);
   const queuedRef = useRef<QueuedMessage | null>(null);
   const decisionsRecordedRef = useRef(0);
@@ -405,11 +407,33 @@ export function App() {
   const [conversationReady, setConversationReady] = useState(false);
   const [earlierCursor, setEarlierCursor] = useState<number | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  // Other panes on the document (the Doc open in another window) write to the
+  // same conversation: the sidecar says when it changes, and the pane catches
+  // up from the revision it knows (catchUpConversation).
+  const conversationRevRef = useRef(0);
+  const conversationEpochRef = useRef<number | null>(null);
+  /** The key whose saved conversation has been loaded here: catching up starts after that. */
+  const syncedKeyRef = useRef<string | null>(null);
+  /** Bumped when this pane starts over: a catch-up read before that is dropped. */
+  const syncGenerationRef = useRef(0);
+  const catchUpStateRef = useRef({ running: false, again: false });
+  /** Saves this pane has sent: a catch-up read while one went out may be older than what is here. */
+  const ownSavesRef = useRef(0);
+  const catchUpConversationRef = useRef<(() => Promise<void>) | null>(null);
+  /** This pane's own save or reset made `rev`: with nothing written in between, there is nothing to catch up on. */
+  const noteOwnRevision = (rev: number | null) => {
+    if (rev !== null && rev === conversationRevRef.current + 1) {
+      conversationRevRef.current = rev;
+    }
+  };
   const conversationSyncRef = useRef<ConversationSync<ChatTurn, AiSuggestion, CardState> | null>(null);
   if (!conversationSyncRef.current) {
-    conversationSyncRef.current = new ConversationSync((change) => {
+    conversationSyncRef.current = new ConversationSync(async (change) => {
       const key = conversationKeyRef.current;
-      return key ? writeConversationToSidecar("", key, change) : Promise.resolve();
+      if (key) {
+        ownSavesRef.current += 1;
+        noteOwnRevision((await writeConversationToSidecar("", key, change)).rev);
+      }
     });
   }
 
@@ -470,6 +494,28 @@ export function App() {
       conversationSyncRef.current?.schedule(conversationState);
     }
   }, [cards, conversationReady, conversationState, suggestions, turns]);
+
+  // Coming back to this window: whatever another window said meanwhile, even if a notice was missed.
+  useEffect(() => {
+    const catchUp = () => {
+      if (document.visibilityState !== "hidden") {
+        void catchUpConversationRef.current?.();
+      }
+    };
+    window.addEventListener("focus", catchUp);
+    document.addEventListener("visibilitychange", catchUp);
+    return () => {
+      window.removeEventListener("focus", catchUp);
+      document.removeEventListener("visibilitychange", catchUp);
+    };
+  }, []);
+
+  // A closed pane saves nothing more: a run of its that ends later must not write over what other panes show.
+  useEffect(() => {
+    const sync = conversationSyncRef.current;
+    sync?.revive();
+    return () => sync?.dispose();
+  }, []);
 
   /** Restored cards keep their decision; where they match is worked out again against today's text. */
   const restoredCard = (state: CardState | undefined): CardState => ({ ...DEFAULT_CARD_STATE, outcome: state?.outcome ?? null, detail: state?.detail ?? null, revisions: state?.revisions ?? null });
@@ -533,6 +579,132 @@ export function App() {
     });
     setEarlierCursor(page.before);
   }, []);
+
+  /**
+   * Bring in what another pane on this document wrote since this one last
+   * looked: new turns at the end, newer versions of turns, suggestions and
+   * card decisions, and the CLI sessions to resume. What this pane changed and
+   * has not saved yet stays as it is here (it is saved next), and so do the
+   * replies its runs are producing. A reply another window is still running is
+   * followed here: its progress, Stop, and messages into it work as for this
+   * pane's own. A new conversation started there starts over here too.
+   */
+  const mergeConversationChanges = useCallback((changes: StoredConversationChanges<ChatTurn, AiSuggestion, CardState>) => {
+    const sync = conversationSyncRef.current!;
+    const label = snapshotRef.current?.documentName ?? documentIdentityRef.current?.documentName ?? "untitled";
+    for (const sessionKey of Object.keys(agentSessionsRef.current)) {
+      if (sessionKey.endsWith(`:${label}`) && !(sessionKey.slice(0, -label.length - 1) in changes.sessions)) {
+        delete agentSessionsRef.current[sessionKey];
+      }
+    }
+    for (const [provider, sessionId] of Object.entries(changes.sessions)) {
+      agentSessionsRef.current[`${provider}:${label}`] = sessionId;
+    }
+    const startedOver = conversationEpochRef.current !== null && changes.epoch > conversationEpochRef.current;
+    conversationEpochRef.current = changes.epoch;
+    const ownReplies = new Set([...runsRef.current.values()].map((run) => run.turnId));
+    const shown = new Map((startedOver ? turnsRef.current.filter((turn) => ownReplies.has(turn.id)) : turnsRef.current).map((turn) => [turn.id, turn]));
+    const replaced = new Map<string, ChatTurn>();
+    const added: ChatTurn[] = [];
+    for (const { id, turn } of changes.turns) {
+      const local = shown.get(id);
+      if (ownReplies.has(id)) {
+        continue;
+      }
+      if (!local) {
+        added.push(turn);
+      } else if (!sync.unsaved("turns", id, local) && JSON.stringify(local) !== JSON.stringify(turn)) {
+        replaced.set(id, turn);
+      }
+    }
+    if (startedOver || replaced.size || added.length) {
+      sync.markSaved({ turns: [...replaced.values(), ...added].map((turn) => ({ id: turn.id, turn, persist: true })) });
+      const note: ChatTurn = { id: turnId(), role: "system", at: new Date().toISOString(), text: "A new conversation was started in another window — earlier turns are no longer sent to the AI.", tone: "info" };
+      setTurns((current) => {
+        const base = startedOver ? [note, ...current.filter((turn) => ownReplies.has(turn.id))] : current;
+        const present = new Set(base.map((turn) => turn.id));
+        return [...base.map((turn) => replaced.get(turn.id) ?? turn), ...added.filter((turn) => !present.has(turn.id))].slice(-MAX_TURNS);
+      });
+    }
+    const local = new Map(suggestionsRef.current.map((suggestion) => [suggestion.id, suggestion]));
+    const newSuggestions: AiSuggestion[] = [];
+    const changedSuggestions = new Map<string, AiSuggestion>();
+    for (const { id, suggestion } of changes.suggestions) {
+      const mine = local.get(id);
+      if (!mine) {
+        newSuggestions.push(suggestion);
+      } else if (!sync.unsaved("suggestions", id, mine) && JSON.stringify(mine) !== JSON.stringify(suggestion)) {
+        changedSuggestions.set(id, suggestion);
+      }
+    }
+    const cardUpdates: Record<string, CardState> = {};
+    for (const suggestion of newSuggestions) {
+      cardUpdates[suggestion.id] = restoredCard(changes.cards[suggestion.id]);
+    }
+    for (const [id, remote] of Object.entries(changes.cards)) {
+      const mine = cardsRef.current[id];
+      if (!local.has(id) || !mine || sync.unsaved("cards", id, mine)) {
+        continue;
+      }
+      // The decision travels; where the card matches is this pane's own reading of the document.
+      const decided = restoredCard(remote);
+      if (mine.outcome !== decided.outcome || mine.detail !== decided.detail || JSON.stringify(mine.revisions ?? null) !== JSON.stringify(decided.revisions ?? null)) {
+        cardUpdates[id] = { ...mine, outcome: decided.outcome, detail: decided.detail, revisions: decided.revisions };
+      }
+    }
+    if (newSuggestions.length || changedSuggestions.size) {
+      sync.markSaved({ suggestions: [...newSuggestions, ...changedSuggestions.values()].map((suggestion) => ({ id: suggestion.id, turnId: null, suggestion })) });
+      setSuggestions((current) => {
+        const present = new Set(current.map((suggestion) => suggestion.id));
+        return [...current.map((suggestion) => changedSuggestions.get(suggestion.id) ?? suggestion), ...newSuggestions.filter((suggestion) => !present.has(suggestion.id))];
+      });
+    }
+    if (Object.keys(cardUpdates).length) {
+      sync.markSaved({ cards: Object.entries(cardUpdates).map(([id, state]) => ({ id, state, pending: !state.outcome })) });
+      setCards((current) => ({ ...current, ...cardUpdates }));
+    }
+    for (const turn of [...added, ...replaced.values()]) {
+      if (turn.role === "assistant" && turn.status === "running" && turn.runId && !runsRef.current.has(turn.runId)) {
+        void resumeRunRef.current?.(turn, { following: true });
+      }
+    }
+  }, []);
+
+  /** Catch up with the saved conversation (another pane wrote to it); one at a time, again if asked meanwhile. */
+  const catchUpConversation = useCallback(async () => {
+    const state = catchUpStateRef.current;
+    if (state.running) {
+      state.again = true;
+      return;
+    }
+    state.running = true;
+    try {
+      do {
+        state.again = false;
+        const key = conversationKeyRef.current;
+        if (!key || syncedKeyRef.current !== key) {
+          return;
+        }
+        const generation = syncGenerationRef.current;
+        // What this pane changed goes first, so what comes back is everything else.
+        await conversationSyncRef.current?.flush();
+        const saves = ownSavesRef.current;
+        const changes = await fetchConversationChangesFromSidecar<ChatTurn, AiSuggestion, CardState>("", key, conversationRevRef.current);
+        if (conversationKeyRef.current !== key || generation !== syncGenerationRef.current || saves !== ownSavesRef.current || (conversationEpochRef.current !== null && changes.epoch < conversationEpochRef.current)) {
+          // Read before this pane saved something newer, started over, or moved on: read again.
+          state.again = true;
+          continue;
+        }
+        mergeConversationChanges(changes);
+        conversationRevRef.current = Math.max(conversationRevRef.current, changes.rev);
+      } while (state.again);
+    } catch {
+      // The next change, reconnect or focus catches up.
+    } finally {
+      state.running = false;
+    }
+  }, [mergeConversationChanges]);
+  catchUpConversationRef.current = catchUpConversation;
 
   const loadEarlierTurns = useCallback(async () => {
     const key = conversationKeyRef.current;
@@ -906,6 +1078,18 @@ export function App() {
   useEffect(() => {
     return subscribeWriterEvents({
       onSessionUpdated: () => void syncSessionSuggestions("update"),
+      onConversationUpdated: (tag, rev) => {
+        const key = conversationKeyRef.current;
+        if (key && rev > conversationRevRef.current && tag === conversationTag(key)) {
+          void catchUpConversationRef.current?.();
+        }
+      },
+      // Back from a dropped connection: what was missed meanwhile.
+      onConnection: (connected) => {
+        if (connected) {
+          void catchUpConversationRef.current?.();
+        }
+      },
       onAiProgress: (incoming, runs) => {
         // Runs are independent (other agents in this pane, other panes and documents):
         // each of this pane's runs shows only its own progress, on its own reply.
@@ -954,6 +1138,9 @@ export function App() {
     if (!firstKey || (conversationReady && turnsRef.current.length)) {
       // Saved under a new name (or first saved) mid-conversation: keep what is here, under the new key.
       conversationSyncRef.current?.forget();
+      conversationRevRef.current = 0;
+      conversationEpochRef.current = null;
+      syncedKeyRef.current = documentKey;
       setConversationReady(true);
       conversationSyncRef.current?.schedule(conversationState);
       return;
@@ -968,12 +1155,17 @@ export function App() {
         for (const [provider, sessionId] of Object.entries(page.sessions)) {
           agentSessionsRef.current[`${provider}:${documentLabel}`] = sessionId;
         }
+        conversationRevRef.current = page.rev ?? 0;
+        conversationEpochRef.current = page.epoch;
         mergeConversationPage(page, "restore");
       })
       .catch(() => undefined)
       .finally(() => {
         if (conversationKeyRef.current === documentKey) {
           setConversationReady(true);
+          syncedKeyRef.current = documentKey;
+          // Anything written while it loaded.
+          void catchUpConversationRef.current?.();
         }
       });
   }, [conversationReady, conversationState, documentKey, documentKnown, documentLabel, hostStatus, mergeConversationPage, sidecarStatus]);
@@ -1135,8 +1327,9 @@ export function App() {
   };
 
   /** Take a finished run's result into the pane: its suggestions, the reply, the CLI session. */
-  const applyRunResponse = useCallback((response: WordLiveSuggestionResponse, run: { turnId: string; provider: LocalAiProviderName; engine: string; sessionKey: string; runId?: string; parallel?: boolean }): { fresh: AiSuggestion[]; replyText: string } => {
-    if (response.ai.undeliveredSteers?.length) {
+  const applyRunResponse = useCallback((response: WordLiveSuggestionResponse, run: { turnId: string; provider: LocalAiProviderName; engine: string; sessionKey: string; runId?: string; parallel?: boolean; following?: boolean }): { fresh: AiSuggestion[]; replyText: string } => {
+    // The window that started the run sends what it could not deliver; one following it does not send it twice.
+    if (response.ai.undeliveredSteers?.length && !run.following) {
       // Sent during the run but no session could take them: they become the next turn, each with the passage it was about.
       const steered = run.runId ? runsRef.current.get(run.runId)?.steered : undefined;
       for (const body of response.ai.undeliveredSteers) {
@@ -1176,12 +1369,12 @@ export function App() {
     return { fresh, replyText: text };
   }, [engineLabel]);
 
-  /** Pick up a reply still running on the sidecar, after the pane was refreshed or reopened. */
-  const resumeRun = useCallback(async (turn: Extract<ChatTurn, { role: "assistant" }>): Promise<void> => {
+  /** Pick up a reply still running on the sidecar, after the pane was refreshed or reopened, or started in another window (following). */
+  const resumeRun = useCallback(async (turn: Extract<ChatTurn, { role: "assistant" }>, options: { following?: boolean } = {}): Promise<void> => {
     if (!turn.runId || runsRef.current.has(turn.runId)) {
       return;
     }
-    const run: PaneRun = { runId: turn.runId, turnId: turn.id, controller: new AbortController(), stopping: false, accepted: true, sentSelection: null, instruction: "", scope: null, parallel: Boolean(turn.parallel), steered: new Map() };
+    const run: PaneRun = { runId: turn.runId, turnId: turn.id, controller: new AbortController(), stopping: false, accepted: true, sentSelection: null, instruction: "", scope: null, parallel: Boolean(turn.parallel), steered: new Map(), ...(options.following ? { following: true } : {}) };
     startRun(run);
     const provider = (turn.provider as LocalAiProviderName | undefined) ?? settingsRef.current.provider;
     let outcome: RequestState = "idle";
@@ -1191,7 +1384,7 @@ export function App() {
         return;
       }
       const label = snapshotRef.current?.documentName ?? documentIdentityRef.current?.documentName ?? "untitled";
-      const { fresh } = applyRunResponse(response, { turnId: turn.id, provider, engine: turn.engine, sessionKey: `${provider}:${label}`, runId: run.runId, parallel: run.parallel });
+      const { fresh } = applyRunResponse(response, { turnId: turn.id, provider, engine: turn.engine, sessionKey: `${provider}:${label}`, runId: run.runId, parallel: run.parallel, following: run.following });
       outcome = fresh.length ? "done" : "empty";
     } catch (error) {
       if (run.controller.signal.aborted || run.stopping) {
@@ -2010,8 +2203,18 @@ export function App() {
     if (!key || !sync) {
       return;
     }
+    // A catch-up read before this is dropped: it would bring back what is being cleared.
+    syncGenerationRef.current += 1;
     void sync.flush();
-    void sync.after(() => resetConversationOnSidecar("", key, mode));
+    void sync.after(async () => {
+      const { epoch, rev } = await resetConversationOnSidecar("", key, mode);
+      if (conversationKeyRef.current === key) {
+        if (epoch !== null) {
+          conversationEpochRef.current = epoch;
+        }
+        noteOwnRevision(rev);
+      }
+    });
     sync.forget();
     setEarlierCursor(null);
   }, []);

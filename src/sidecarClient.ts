@@ -647,6 +647,8 @@ export function newAiRunId(): string {
 export interface StoredConversationPage<Turn = unknown, Suggestion = unknown, Card = unknown> {
   key: string;
   epoch: number;
+  /** The conversation's revision when read (absent from older sidecars). */
+  rev?: number;
   turns: Array<{ id: string; turn: Turn }>;
   suggestions: Array<{ id: string; turnId: string | null; suggestion: Suggestion }>;
   cards: Record<string, Card>;
@@ -671,7 +673,29 @@ export async function fetchConversationFromSidecar<Turn, Suggestion, Card>(apiBa
   return readJson<StoredConversationPage<Turn, Suggestion, Card>>(response);
 }
 
-export async function writeConversationToSidecar<Turn, Suggestion, Card>(apiBase: string, key: string, change: StoredConversationWrite<Turn, Suggestion, Card>): Promise<void> {
+/** What changed in a conversation after a revision (another pane on the document wrote it). */
+export interface StoredConversationChanges<Turn = unknown, Suggestion = unknown, Card = unknown> {
+  key: string;
+  epoch: number;
+  rev: number;
+  /** The current epoch's changed turns, in conversation order. */
+  turns: Array<{ id: string; turn: Turn }>;
+  suggestions: Array<{ id: string; turnId: string | null; suggestion: Suggestion }>;
+  cards: Record<string, Card>;
+  sessions: Record<string, string>;
+}
+
+export async function fetchConversationChangesFromSidecar<Turn, Suggestion, Card>(apiBase: string, key: string, since: number): Promise<StoredConversationChanges<Turn, Suggestion, Card>> {
+  const query = new URLSearchParams({ key, since: String(since) });
+  const response = await sidecarFetch(sidecarUrl(apiBase, `/api/conversations/changes?${query}`));
+  if (!response.ok) {
+    throw new Error(await readError(response));
+  }
+  return readJson<StoredConversationChanges<Turn, Suggestion, Card>>(response);
+}
+
+/** Saves a change; resolves to the revision it made (null from older sidecars). */
+export async function writeConversationToSidecar<Turn, Suggestion, Card>(apiBase: string, key: string, change: StoredConversationWrite<Turn, Suggestion, Card>): Promise<{ rev: number | null }> {
   const response = await sidecarFetch(sidecarUrl(apiBase, "/api/conversations/write"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -680,9 +704,12 @@ export async function writeConversationToSidecar<Turn, Suggestion, Card>(apiBase
   if (!response.ok) {
     throw new Error(await readError(response));
   }
+  const body = await readJson<{ rev?: unknown }>(response).catch(() => ({ rev: undefined }));
+  return { rev: typeof body.rev === "number" ? body.rev : null };
 }
 
-export async function resetConversationOnSidecar(apiBase: string, key: string, mode: "new" | "clear"): Promise<void> {
+/** Starts over (or forgets) a conversation; resolves to its new epoch and revision (null from older sidecars). */
+export async function resetConversationOnSidecar(apiBase: string, key: string, mode: "new" | "clear"): Promise<{ epoch: number | null; rev: number | null }> {
   const response = await sidecarFetch(sidecarUrl(apiBase, "/api/conversations/reset"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -691,4 +718,6 @@ export async function resetConversationOnSidecar(apiBase: string, key: string, m
   if (!response.ok) {
     throw new Error(await readError(response));
   }
+  const body = await readJson<{ epoch?: unknown; rev?: unknown }>(response).catch(() => ({ epoch: undefined, rev: undefined }));
+  return { epoch: typeof body.epoch === "number" ? body.epoch : null, rev: typeof body.rev === "number" ? body.rev : null };
 }

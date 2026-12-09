@@ -379,6 +379,21 @@ export function createWriterApp() {
     }
   });
 
+  // What changed since a revision the pane knows (another window on the same document wrote it).
+  app.get("/api/conversations/changes", (request, response, next) => {
+    try {
+      const key = typeof request.query.key === "string" ? request.query.key : "";
+      if (!CONVERSATION_KEY_PATTERN.test(key)) {
+        response.status(400).json({ error: "A conversation key is required." });
+        return;
+      }
+      const since = Number(request.query.since);
+      response.json(conversationStore().changes(key, Number.isFinite(since) && since > 0 ? since : 0));
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.post("/api/conversations/write", (request, response, next) => {
     try {
       const body = (request.body ?? {}) as ConversationWrite & { key?: unknown };
@@ -393,8 +408,8 @@ export function createWriterApp() {
       }
       // A reply the sidecar finished (its pane was gone) is not put back to running by a late save from a pane.
       const turns = body.turns?.filter((entry) => !regressesFinishedReply(conversationStore().turn(body.key as string, entry.id), entry.turn));
-      conversationStore().write(body.key, { turns, suggestions: body.suggestions, cards: body.cards, sessions: body.sessions });
-      response.json({ ok: true });
+      const rev = conversationStore().write(body.key, { turns, suggestions: body.suggestions, cards: body.cards, sessions: body.sessions });
+      response.json({ ok: true, rev });
     } catch (error) {
       next(error);
     }
@@ -407,8 +422,7 @@ export function createWriterApp() {
         response.status(400).json({ error: "Reset requires { key, mode: \"new\" | \"clear\" }." });
         return;
       }
-      conversationStore().reset(body.key, body.mode);
-      response.json({ ok: true });
+      response.json({ ok: true, ...conversationStore().reset(body.key, body.mode) });
     } catch (error) {
       next(error);
     }

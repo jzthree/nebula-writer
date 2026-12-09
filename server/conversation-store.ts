@@ -12,6 +12,11 @@
  * app each store their own turn shape); the store only orders, pages and
  * scopes them. "New conversation" starts a new epoch: earlier turns stay on
  * disk but are no longer restored, and the provider sessions are forgotten.
+ *
+ * Every write and reset bumps the conversation's revision, and each row
+ * records the revision that last wrote it, so a pane that knows revision R
+ * reads just what changed since (changes()): several panes on one document
+ * (a Doc open in two windows) stay in step. Listeners hear of each change.
  */
 
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
@@ -41,6 +46,8 @@ export interface StoredSuggestion {
 export interface ConversationPage {
   key: string;
   epoch: number;
+  /** The conversation's revision when read: changes() after it brings what other panes write. */
+  rev: number;
   /** Oldest first. */
   turns: StoredTurn[];
   /** The suggestions those turns staged, plus every suggestion still pending in the conversation. */
@@ -51,6 +58,37 @@ export interface ConversationPage {
   sessions: Record<string, string>;
   /** Cursor for the page before this one, or null at the start of the conversation. */
   before: number | null;
+}
+
+/** What changed since a revision: turns of the current epoch in order, suggestions, card states, and the sessions. */
+export interface ConversationChanges {
+  key: string;
+  epoch: number;
+  /** The conversation's revision now. */
+  rev: number;
+  turns: StoredTurn[];
+  suggestions: StoredSuggestion[];
+  cards: Record<string, unknown>;
+  sessions: Record<string, string>;
+}
+
+type ChangeListener = (key: string, rev: number) => void;
+const changeListeners = new Set<ChangeListener>();
+
+/** Hear of every conversation write and reset (key, the revision it made). Returns an unsubscribe. */
+export function onConversationChange(listener: ChangeListener): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+function notifyChange(key: string, rev: number): void {
+  for (const listener of changeListeners) {
+    try {
+      listener(key, rev);
+    } catch {
+      // A listener's failure is its own.
+    }
+  }
 }
 
 export interface ConversationWrite {
@@ -83,7 +121,8 @@ export class ConversationStore {
         epoch INTEGER NOT NULL DEFAULT 0,
         sessions TEXT NOT NULL DEFAULT '{}',
         next_seq INTEGER NOT NULL DEFAULT 1,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS turns (
         key TEXT NOT NULL,
@@ -91,6 +130,7 @@ export class ConversationStore {
         epoch INTEGER NOT NULL,
         seq INTEGER NOT NULL,
         json TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (key, id)
       );
       CREATE INDEX IF NOT EXISTS turns_by_seq ON turns (key, epoch, seq);
@@ -99,6 +139,7 @@ export class ConversationStore {
         id TEXT NOT NULL,
         turn_id TEXT,
         json TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (key, id)
       );
       CREATE INDEX IF NOT EXISTS suggestions_by_turn ON suggestions (key, turn_id);
@@ -108,6 +149,7 @@ export class ConversationStore {
         pending INTEGER NOT NULL,
         updated INTEGER NOT NULL,
         json TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (key, suggestion_id)
       );
       CREATE INDEX IF NOT EXISTS cards_pending ON cards (key, pending, updated);
@@ -127,6 +169,18 @@ export class ConversationStore {
         updated_at TEXT NOT NULL
       );
     `);
+    // Stores made before revisions: add the column (existing rows count as revision 0).
+    for (const table of ["conversations", "turns", "suggestions", "cards"]) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      if (!columns.some((column) => column.name === "rev")) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN rev INTEGER NOT NULL DEFAULT 0`);
+      }
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS turns_by_rev ON turns (key, rev);
+      CREATE INDEX IF NOT EXISTS suggestions_by_rev ON suggestions (key, rev);
+      CREATE INDEX IF NOT EXISTS cards_by_rev ON cards (key, rev);
+    `);
     if (path !== ":memory:") {
       // Conversations are private: owner-only, like the CLIs' own session stores.
       for (const file of [path, `${path}-wal`, `${path}-shm`]) {
@@ -145,10 +199,10 @@ export class ConversationStore {
     return (this.statements[sql] ??= this.db.prepare(sql));
   }
 
-  private conversation(key: string): { epoch: number; sessions: Record<string, string>; nextSeq: number } {
-    const row = this.statement("SELECT epoch, sessions, next_seq FROM conversations WHERE key = ?").get(key) as { epoch: number; sessions: string; next_seq: number } | undefined;
+  private conversation(key: string): { epoch: number; sessions: Record<string, string>; nextSeq: number; rev: number } {
+    const row = this.statement("SELECT epoch, sessions, next_seq, rev FROM conversations WHERE key = ?").get(key) as { epoch: number; sessions: string; next_seq: number; rev: number } | undefined;
     if (!row) {
-      return { epoch: 0, sessions: {}, nextSeq: 1 };
+      return { epoch: 0, sessions: {}, nextSeq: 1, rev: 0 };
     }
     let sessions: Record<string, string> = {};
     try {
@@ -156,13 +210,13 @@ export class ConversationStore {
     } catch {
       sessions = {};
     }
-    return { epoch: row.epoch, sessions, nextSeq: row.next_seq };
+    return { epoch: row.epoch, sessions, nextSeq: row.next_seq, rev: row.rev };
   }
 
-  private saveConversation(key: string, value: { epoch: number; sessions: Record<string, string>; nextSeq: number }): void {
-    this.statement(`INSERT INTO conversations (key, epoch, sessions, next_seq, updated_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET epoch = excluded.epoch, sessions = excluded.sessions, next_seq = excluded.next_seq, updated_at = excluded.updated_at`)
-      .run(key, value.epoch, JSON.stringify(value.sessions), value.nextSeq, new Date().toISOString());
+  private saveConversation(key: string, value: { epoch: number; sessions: Record<string, string>; nextSeq: number; rev: number }): void {
+    this.statement(`INSERT INTO conversations (key, epoch, sessions, next_seq, updated_at, rev) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET epoch = excluded.epoch, sessions = excluded.sessions, next_seq = excluded.next_seq, updated_at = excluded.updated_at, rev = excluded.rev`)
+      .run(key, value.epoch, JSON.stringify(value.sessions), value.nextSeq, new Date().toISOString(), value.rev);
   }
 
   /** The latest turns (or the page before `before`), with their suggestions, card states and sessions. */
@@ -201,6 +255,7 @@ export class ConversationStore {
     return {
       key,
       epoch: meta.epoch,
+      rev: meta.rev,
       turns,
       suggestions: [...suggestions.values()],
       cards,
@@ -209,34 +264,51 @@ export class ConversationStore {
     };
   }
 
+  /** What changed after revision `since`: the current epoch's turns in order, suggestions, card states, and the sessions now. */
+  changes(key: string, since: number): ConversationChanges {
+    const meta = this.conversation(key);
+    const after = Number.isFinite(since) ? since : 0;
+    const turns = (this.statement("SELECT id, json FROM turns WHERE key = ? AND epoch = ? AND rev > ? ORDER BY seq")
+      .all(key, meta.epoch, after) as Array<{ id: string; json: string }>).map((row) => ({ id: row.id, turn: JSON.parse(row.json) as unknown }));
+    const suggestions = (this.statement("SELECT id, turn_id, json FROM suggestions WHERE key = ? AND rev > ?")
+      .all(key, after) as Array<{ id: string; turn_id: string | null; json: string }>).map((row) => ({ id: row.id, turnId: row.turn_id, suggestion: JSON.parse(row.json) as unknown }));
+    const cards: Record<string, unknown> = {};
+    for (const row of this.statement("SELECT suggestion_id, json FROM cards WHERE key = ? AND rev > ?").all(key, after) as Array<{ suggestion_id: string; json: string }>) {
+      cards[row.suggestion_id] = JSON.parse(row.json) as unknown;
+    }
+    return { key, epoch: meta.epoch, rev: meta.rev, turns, suggestions, cards, sessions: meta.sessions };
+  }
+
   /** A stored turn, or null. */
   turn(key: string, id: string): unknown {
     const row = this.statement("SELECT json FROM turns WHERE key = ? AND id = ?").get(key, id) as { json: string } | undefined;
     return row ? JSON.parse(row.json) : null;
   }
 
-  /** Upsert turns (new ones are appended in order), suggestions, card states and sessions. */
-  write(key: string, change: ConversationWrite): void {
+  /** Upsert turns (new ones are appended in order), suggestions, card states and sessions; returns the new revision. */
+  write(key: string, change: ConversationWrite): number {
+    let rev = 0;
     this.db.exec("BEGIN");
     try {
       const meta = this.conversation(key);
+      rev = meta.rev += 1;
       const existing = this.statement("SELECT seq FROM turns WHERE key = ? AND id = ?");
-      const upsertTurn = this.statement(`INSERT INTO turns (key, id, epoch, seq, json) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(key, id) DO UPDATE SET json = excluded.json`);
+      const upsertTurn = this.statement(`INSERT INTO turns (key, id, epoch, seq, json, rev) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(key, id) DO UPDATE SET json = excluded.json, rev = excluded.rev`);
       for (const turn of change.turns ?? []) {
         const seq = (existing.get(key, turn.id) as { seq: number } | undefined)?.seq ?? meta.nextSeq++;
-        upsertTurn.run(key, turn.id, meta.epoch, seq, JSON.stringify(turn.turn));
+        upsertTurn.run(key, turn.id, meta.epoch, seq, JSON.stringify(turn.turn), rev);
       }
-      const upsertSuggestion = this.statement(`INSERT INTO suggestions (key, id, turn_id, json) VALUES (?, ?, ?, ?)
-        ON CONFLICT(key, id) DO UPDATE SET json = excluded.json, turn_id = COALESCE(excluded.turn_id, suggestions.turn_id)`);
+      const upsertSuggestion = this.statement(`INSERT INTO suggestions (key, id, turn_id, json, rev) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(key, id) DO UPDATE SET json = excluded.json, turn_id = COALESCE(excluded.turn_id, suggestions.turn_id), rev = excluded.rev`);
       for (const suggestion of change.suggestions ?? []) {
-        upsertSuggestion.run(key, suggestion.id, suggestion.turnId, JSON.stringify(suggestion.suggestion));
+        upsertSuggestion.run(key, suggestion.id, suggestion.turnId, JSON.stringify(suggestion.suggestion), rev);
       }
-      const upsertCard = this.statement(`INSERT INTO cards (key, suggestion_id, pending, updated, json) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(key, suggestion_id) DO UPDATE SET pending = excluded.pending, updated = excluded.updated, json = excluded.json`);
+      const upsertCard = this.statement(`INSERT INTO cards (key, suggestion_id, pending, updated, json, rev) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(key, suggestion_id) DO UPDATE SET pending = excluded.pending, updated = excluded.updated, json = excluded.json, rev = excluded.rev`);
       const now = Date.now();
       for (const [id, card] of Object.entries(change.cards ?? {})) {
-        upsertCard.run(key, id, card.pending ? 1 : 0, now, JSON.stringify(card.state));
+        upsertCard.run(key, id, card.pending ? 1 : 0, now, JSON.stringify(card.state), rev);
       }
       for (const [provider, session] of Object.entries(change.sessions ?? {})) {
         if (session) {
@@ -251,6 +323,8 @@ export class ConversationStore {
       this.db.exec("ROLLBACK");
       throw error;
     }
+    notifyChange(key, rev);
+    return rev;
   }
 
   /**
@@ -258,22 +332,25 @@ export class ConversationStore {
    * sessions are forgotten; pending suggestions stay. "clear": forget the
    * conversation entirely.
    */
-  reset(key: string, mode: "new" | "clear"): void {
-    if (mode === "clear") {
-      this.db.exec("BEGIN");
-      try {
-        for (const table of ["turns", "suggestions", "cards", "conversations"]) {
+  reset(key: string, mode: "new" | "clear"): { epoch: number; rev: number } {
+    const meta = this.conversation(key);
+    // Either way a new epoch and revision, so other panes on the document see it and start over too.
+    const next = { epoch: meta.epoch + 1, sessions: {}, nextSeq: meta.nextSeq, rev: meta.rev + 1 };
+    this.db.exec("BEGIN");
+    try {
+      if (mode === "clear") {
+        for (const table of ["turns", "suggestions", "cards"]) {
           this.statement(`DELETE FROM ${table} WHERE key = ?`).run(key);
         }
-        this.db.exec("COMMIT");
-      } catch (error) {
-        this.db.exec("ROLLBACK");
-        throw error;
       }
-      return;
+      this.saveConversation(key, next);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
     }
-    const meta = this.conversation(key);
-    this.saveConversation(key, { epoch: meta.epoch + 1, sessions: {}, nextSeq: meta.nextSeq });
+    notifyChange(key, next.rev);
+    return { epoch: next.epoch, rev: next.rev };
   }
 
   /**

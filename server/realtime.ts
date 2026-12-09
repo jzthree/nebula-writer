@@ -24,6 +24,8 @@ import { docs, setupWSConnection } from "y-websocket/bin/utils";
 import { upgradeIsAuthorized } from "./shareAuth";
 import { attachTerminal, isTerminalProvider, terminalSlot } from "./terminal-pty";
 import { publishSuggestionsToBridge, touchBridge } from "./collab-bridge";
+import { onConversationChange } from "./conversation-store";
+import { conversationTag } from "../src/conversationSync";
 
 // Rooms are keyed by document id (the #doc= fragment in share URLs); the
 // legacy single-room name remains valid for older clients.
@@ -273,6 +275,22 @@ export function broadcastAiProgress(progress: unknown, runs: unknown[] = []): vo
     }
   }
 }
+
+/**
+ * A document's saved conversation changed (a pane wrote a turn, a card, a
+ * session, or started over): every pane on that document catches up, so two
+ * windows on one Doc show the same conversation. Clients get the key's tag and
+ * the revision, never the key (a document path or URL).
+ */
+export function broadcastConversationChange(key: string, rev: number): void {
+  const payload = JSON.stringify({ type: "conversation-updated", tag: conversationTag(key), rev });
+  for (const client of eventClients.keys()) {
+    if (client.readyState === client.OPEN) {
+      client.send(payload);
+    }
+  }
+}
+onConversationChange(broadcastConversationChange);
 
 /**
  * Coalesce broadcasts: mutations bump the revision synchronously while the new

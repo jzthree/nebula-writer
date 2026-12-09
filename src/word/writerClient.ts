@@ -189,6 +189,8 @@ export interface WriterEventHandlers {
   /** progress: the run that just changed (null when one ended); runs: every run in flight, each pane's independent. */
   onAiProgress?: (progress: AiProgressSnapshot | null, runs: AiProgressSnapshot[]) => void;
   onConnection?: (connected: boolean) => void;
+  /** A saved conversation changed (its key's tag, the revision it is at now): panes on that document catch up. */
+  onConversationUpdated?: (tag: string, rev: number) => void;
 }
 
 /** Live notifications from the sidecar (review-queue changes, AI progress). Returns an unsubscribe. */
@@ -217,7 +219,7 @@ export function subscribeWriterEvents(handlers: WriterEventHandlers): () => void
       handlers.onConnection?.(true);
     };
     socket.onmessage = (event) => {
-      let message: { type?: string; revision?: number; progress?: AiProgressSnapshot | null; runs?: AiProgressSnapshot[] } | null = null;
+      let message: { type?: string; revision?: number; progress?: AiProgressSnapshot | null; runs?: AiProgressSnapshot[]; tag?: string; rev?: number } | null = null;
       try {
         message = JSON.parse(String(event.data));
       } catch {
@@ -230,6 +232,8 @@ export function subscribeWriterEvents(handlers: WriterEventHandlers): () => void
         handlers.onSessionUpdated?.(typeof message.revision === "number" ? message.revision : null);
       } else if (message.type === "ai-progress") {
         handlers.onAiProgress?.(message.progress ?? null, Array.isArray(message.runs) ? message.runs : []);
+      } else if (message.type === "conversation-updated" && typeof message.tag === "string" && typeof message.rev === "number") {
+        handlers.onConversationUpdated?.(message.tag, message.rev);
       }
     };
     socket.onclose = () => {

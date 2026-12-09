@@ -146,6 +146,32 @@ describe("writer realtime collaboration", () => {
     await waitFor(() => messages.some((message) => message.type === "session-updated" && message.revision > 0));
   });
 
+  it("tells every pane when a document's conversation changes, by a tag, never the document's path", async () => {
+    const { conversationTag } = await import("../src/conversationSync");
+    const { port } = await startServer();
+    const messages: Array<{ type: string; tag?: string; rev?: number }> = [];
+    const raw: string[] = [];
+    const events = new WebSocket(`ws://127.0.0.1:${port}/events`);
+    cleanups.push(() => events.close());
+    events.on("message", (data) => {
+      raw.push(String(data));
+      messages.push(JSON.parse(String(data)));
+    });
+    await new Promise<void>((resolve, reject) => {
+      events.on("open", () => resolve());
+      events.on("error", reject);
+    });
+    const key = "gdocs:1AbC-private-grant-draft";
+    const written = await fetch(`http://127.0.0.1:${port}/api/conversations/write`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, turns: [{ id: "t1", turn: { id: "t1", role: "user", text: "From the other window." } }] })
+    });
+    const { rev } = await written.json() as { rev: number };
+    await waitFor(() => messages.some((message) => message.type === "conversation-updated" && message.tag === conversationTag(key) && message.rev === rev));
+    expect(raw.join("\n")).not.toContain("private-grant-draft");
+  });
+
   it("scopes session-updated events to clients viewing that document", async () => {
     const { port } = await startServer();
     // Create the active session and learn its document id.

@@ -35,14 +35,15 @@ const SIGNIFICANCE_TWO_SENTENCES = "regulatory variation contributes substantial
 const runs = vi.hoisted(() => ({ results: new Map<string, unknown>(), Gone: class RunGoneError extends Error {}, stopped: new Map<string, () => void>(), held: [] as Array<() => void> }));
 
 // The saved conversation: the real store, in memory, behind the client calls.
-const sessionFetch = vi.hoisted(() => ({ hold: false, release: null as null | ((payload: unknown) => void), onUpdated: null as null | (() => void), onProgress: null as null | ((progress: unknown, queue: unknown[]) => void) }));
+const sessionFetch = vi.hoisted(() => ({ hold: false, release: null as null | ((payload: unknown) => void), onUpdated: null as null | (() => void), onProgress: null as null | ((progress: unknown, queue: unknown[]) => void), onConversationUpdated: null as null | ((tag: string, rev: number) => void), onConnection: null as null | ((connected: boolean) => void) }));
 const conversations = vi.hoisted(() => ({ store: null as null | import("../server/conversation-store").ConversationStore, writes: 0 }));
 vi.mock("../src/sidecarClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/sidecarClient")>()),
   fetchConversationFromSidecar: async (_base: string, key: string, options: { before?: number | null; limit?: number } = {}) => conversations.store!.read(key, options),
+  fetchConversationChangesFromSidecar: async (_base: string, key: string, since: number) => conversations.store!.changes(key, since),
   writeConversationToSidecar: async (_base: string, key: string, change: import("../server/conversation-store").ConversationWrite) => {
     conversations.writes += 1;
-    conversations.store!.write(key, change);
+    return { rev: conversations.store!.write(key, change) };
   },
   resetConversationOnSidecar: async (_base: string, key: string, mode: "new" | "clear") => conversations.store!.reset(key, mode)
 }));
@@ -276,9 +277,11 @@ vi.mock("../src/word/writerClient", () => ({
   updateSuggestionStatus: async (id: string, status: string, context: { decisionNote?: string } = {}) => {
     captured.statusUpdates.push({ id, status, note: context.decisionNote });
   },
-  subscribeWriterEvents: (handlers: { onSessionUpdated?: () => void; onAiProgress?: (progress: unknown, queue: unknown[]) => void }) => {
+  subscribeWriterEvents: (handlers: { onSessionUpdated?: () => void; onAiProgress?: (progress: unknown, queue: unknown[]) => void; onConversationUpdated?: (tag: string, rev: number) => void; onConnection?: (connected: boolean) => void }) => {
     sessionFetch.onUpdated = handlers.onSessionUpdated ?? null;
     sessionFetch.onProgress = handlers.onAiProgress ?? null;
+    sessionFetch.onConversationUpdated = handlers.onConversationUpdated ?? null;
+    sessionFetch.onConnection = handlers.onConnection ?? null;
     return () => undefined;
   },
   uploadAttachment: async (file: File) => {
@@ -292,11 +295,16 @@ vi.mock("../src/word/writerClient", () => ({
 vi.setConfig({ testTimeout: 20_000 });
 
 let mock: MockWordHost;
+let stopConversationEvents: (() => void) | null = null;
 
 beforeEach(async () => {
-  const { ConversationStore } = await import("../server/conversation-store");
+  const { ConversationStore, onConversationChange } = await import("../server/conversation-store");
+  const { conversationTag } = await import("../src/conversationSync");
   conversations.store?.close();
   conversations.store = new ConversationStore(":memory:");
+  // As the sidecar does: every write and reset is announced to the panes, by the key's tag.
+  stopConversationEvents?.();
+  stopConversationEvents = onConversationChange((key, rev) => queueMicrotask(() => sessionFetch.onConversationUpdated?.(conversationTag(key), rev)));
   conversations.writes = 0;
   captured.requests = [];
   captured.steers = [];
@@ -1493,6 +1501,109 @@ describe("A document Writer cannot read", () => {
     await waitFor(() => expect(captured.requests.length).toBe(1));
     expect(captured.requests[0].instruction).toBe("Now it can be read.");
     expect(captured.requests[0].conversation).toBeUndefined();
+  });
+});
+
+describe("The same document open in another window", () => {
+  const key = "word:file:///Users/mock/Documents/Aims.docx";
+  const at = () => new Date().toISOString();
+  const otherWindowRun = (runId: string) => conversations.store!.write(key, { turns: [
+    { id: "w2-u", turn: { id: "w2-u", role: "user", at: at(), text: "Review the aims (other window)." } },
+    { id: "w2-a", turn: { id: "w2-a", role: "assistant", at: at(), text: "", status: "running", engine: "Claude", suggestionIds: [], progress: "Reading the document…", origin: "pane", activity: [], runId, provider: "claude" } }
+  ] });
+
+  it("shows what the other window asks and gets, its decisions, and the next message continues its session", async () => {
+    await renderPane();
+    conversations.store!.write(key, {
+      turns: [
+        { id: "w2-u", turn: { id: "w2-u", role: "user", at: at(), text: "Asked in the other window." } },
+        { id: "w2-a", turn: { id: "w2-a", role: "assistant", at: at(), text: "Answered in the other window.", status: "done", engine: "Claude", suggestionIds: ["w2-s1"], progress: null, origin: "pane", activity: [], provider: "claude" } }
+      ],
+      suggestions: [{ id: "w2-s1", turnId: "w2-a", suggestion: { id: "w2-s1", title: "Shorten the aims", original: ORIGINAL, replacement: REPLACEMENT, rationale: "Shorter.", confidence: 0.8, target: "global", range: null, status: "pending" } }],
+      cards: { "w2-s1": { state: { outcome: null }, pending: true } },
+      sessions: { claude: "sess-other-window" }
+    });
+    await waitFor(() => expect(screen.getByText("Answered in the other window.")).toBeInTheDocument());
+    expect(screen.getByText("Asked in the other window.")).toBeInTheDocument();
+    expect(screen.getAllByText("Shorten the aims").length).toBeGreaterThan(0);
+    // Applied there: decided here too.
+    conversations.store!.write(key, { cards: { "w2-s1": { state: { outcome: "applied", detail: null }, pending: false } } });
+    await waitFor(() => expect(screen.getByLabelText("Handled suggestion: Shorten the aims")).toBeInTheDocument());
+    send("And now from this window.");
+    await waitFor(() => expect(captured.requests.length).toBe(1));
+    expect(captured.requests[0].agentSessionId).toBe("sess-other-window");
+    expect(captured.requests[0].conversation?.map((turn) => turn.role)).toEqual(["user", "assistant"]);
+    expect(captured.requests[0].conversation?.[0].content).toBe("Asked in the other window.");
+    // What this window says goes into the record the other window reads.
+    await waitFor(() => expect(conversations.store!.read(key).turns.map((entry) => (entry.turn as { text?: string }).text)).toContain("And now from this window."));
+  });
+
+  it("follows a reply the other window is running: its progress, a message into it, and its result", async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    runs.results.set("run-w2", new Promise((resolve) => { finish = resolve; }));
+    await renderPane();
+    otherWindowRun("run-w2");
+    await waitFor(() => expect(screen.getByLabelText("Stop the request")).toBeInTheDocument());
+    const now = at();
+    const stage = { provider: "claude", stage: "Reading the Specific Aims", runId: "run-w2", passIndex: null, passTotal: null, startedAt: now, updatedAt: now, timeoutMs: null };
+    act(() => sessionFetch.onProgress?.(stage, [stage]));
+    await waitFor(() => expect(screen.getAllByText(/Reading the Specific Aims/).length).toBeGreaterThan(0));
+    send("Keep the second aim as it is.");
+    await waitFor(() => expect(captured.steers).toEqual([{ runId: "run-w2", text: expect.stringContaining("Keep the second aim as it is.") }]));
+    expect(captured.requests).toHaveLength(0);
+    // The window that started the run sends on what it could not deliver; this one does not send it a second time.
+    finish({ ai: { message: "Reviewed for the other window.", provider: "claude", suggestions: [], agentSessionId: "sess-w2", activity: [], undeliveredSteers: ["Keep the second aim as it is."] }, session: { id: "word-session" }, sessionReused: false });
+    await waitFor(() => expect(screen.getByText("Reviewed for the other window.")).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByLabelText("Stop the request")).not.toBeInTheDocument());
+    expect(captured.requests).toHaveLength(0);
+    expect(screen.queryByText(/Queued:/)).not.toBeInTheDocument();
+    send("Next question.");
+    await waitFor(() => expect(captured.requests.length).toBe(1));
+    expect(captured.requests[0].agentSessionId).toBe("sess-w2");
+  });
+
+  it("Stop here stops the reply the other window is running", async () => {
+    runs.results.set("run-w2", new Promise(() => undefined));
+    await renderPane();
+    otherWindowRun("run-w2");
+    await waitFor(() => expect(screen.getByLabelText("Stop the request")).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText("Stop the request"));
+    await waitFor(() => expect(captured.stops).toEqual(["run-w2"]));
+  });
+
+  it("starts over when the other window starts a new conversation", async () => {
+    conversations.store!.write(key, { turns: [{ id: "old-u", turn: { id: "old-u", role: "user", at: at(), text: "From before." } }], sessions: { claude: "sess-old" } });
+    await renderPane();
+    await waitFor(() => expect(screen.getByText("From before.")).toBeInTheDocument());
+    conversations.store!.reset(key, "new");
+    await waitFor(() => expect(screen.getByText(/A new conversation was started in another window/)).toBeInTheDocument());
+    expect(screen.queryByText("From before.")).not.toBeInTheDocument();
+    send("A fresh question.");
+    await waitFor(() => expect(captured.requests.length).toBe(1));
+    expect(captured.requests[0].agentSessionId).toBeUndefined();
+    expect(captured.requests[0].conversation).toBeUndefined();
+  });
+
+  it("catches up on what it missed while its connection was down", async () => {
+    await renderPane();
+    const listening = sessionFetch.onConversationUpdated;
+    sessionFetch.onConversationUpdated = null;
+    conversations.store!.write(key, { turns: [{ id: "w2-off", turn: { id: "w2-off", role: "user", at: at(), text: "Said while this window was offline." } }] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    sessionFetch.onConversationUpdated = listening;
+    expect(screen.queryByText("Said while this window was offline.")).not.toBeInTheDocument();
+    act(() => sessionFetch.onConnection?.(true));
+    await waitFor(() => expect(screen.getByText("Said while this window was offline.")).toBeInTheDocument());
+  });
+
+  it("does not echo its own messages back as copies", async () => {
+    await renderPane();
+    send("Tighten the first sentence.");
+    await waitFor(() => expect(screen.getByText("Tighten the opening claim")).toBeInTheDocument());
+    await waitFor(() => expect(conversations.store!.read(key).turns).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(screen.getAllByText("Tighten the first sentence.")).toHaveLength(1);
+    expect(screen.getAllByText("Tighten the opening claim")).toHaveLength(1);
   });
 });
 
