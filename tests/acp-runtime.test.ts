@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AcpUpdateMapper, antigravityDataDirArgs, antigravityModeFor, antigravityPermissionArgs, permissionAnswer, permits, toolCallInput } from "../server/acp-runtime";
+import { AcpUpdateMapper, antigravityDataDirArgs, antigravityModeFor, antigravityPermissionArgs, permissionAnswer, permits, readToolCall, toolCallInput } from "../server/acp-runtime";
 import { runAgentTurn, type AgentEvent } from "../server/agent-runtime";
 import { parseAntigravityModels, parseAntigravitySettingsDefaults } from "../server/model-catalog";
 import { isLocalAiProvider, LOCAL_AI_PROVIDERS, providerCliName, providerName } from "../src/providers";
@@ -73,6 +73,16 @@ describe("Antigravity access levels", () => {
     expect(antigravityModeFor("document")).toBe("default");
   });
 
+  it("lets Writer's own tools through when agy 1.5 sends them as call_mcp_tool, and no other server's", () => {
+    const mcp = (ServerName: string, ToolName: string) => ({ name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments: {} } });
+    for (const level of ["document", "read", "full"] as const) {
+      expect(permits(level, mcp("writer", "writer_stage_suggestions"))).toBe(true);
+      expect(permits(level, mcp("paperclip", "search_papers"))).toBe(false);
+    }
+    expect(readToolCall(mcp("writer", "writer_read_document"))).toEqual({ name: "mcp__writer__writer_read_document", input: {} });
+    expect(readToolCall({ name: "run_command", rawInput: { CommandLine: "ls" } })).toMatchObject({ name: "run_command", input: { command: "ls" } });
+  });
+
   it("reads Antigravity's command calls as commands, for the activity log", () => {
     expect(toolCallInput({ rawInput: { CommandLine: "ls -la", toolSummary: "List directory contents" } })).toMatchObject({ command: "ls -la", description: "List directory contents" });
   });
@@ -138,6 +148,7 @@ let buffer = "";
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
 const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
 let promptId = null;
+const mcpCall = (toolCallId, ServerName, ToolName, Arguments) => ({ sessionUpdate: "tool_call", toolCallId, name: "call_mcp_tool", args: { Arguments, ServerName, ToolName }, status: "pending", kind: "execute", title: "MCP Tool " + ToolName, rawInput: { Arguments, ServerName, ToolName } });
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
   let i;
@@ -145,7 +156,7 @@ process.stdin.on("data", (chunk) => {
     const line = buffer.slice(0, i); buffer = buffer.slice(i + 1);
     if (!line.trim()) continue;
     const m = JSON.parse(line);
-    record({ method: m.method, params: m.params, result: m.result });
+    record({ id: m.id, method: m.method, params: m.params, result: m.result });
     if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
     else if (m.method === "session/new") send({ id: m.id, result: { sessionId: "conv-1", models: { currentModelId: "gemini-4-carbon-medium", availableModels: [] } } });
     else if (m.method === "session/load") {
@@ -159,8 +170,24 @@ process.stdin.on("data", (chunk) => {
       promptId = m.id;
       const sid = m.params.sessionId;
       if (m.params.prompt[0].text.includes("wait")) return;
+      if (m.params.prompt[0].text.includes("agy 1.5")) {
+        // An MCP call as agy 1.5.28 sends it (recorded 2026-12-10): one call_mcp_tool naming the server and the tool.
+        const read = mcpCall("m1", "writer", "writer_read_document", { limit: 200, offset: 2330 });
+        update(sid, read);
+        send({ id: 901, method: "session/request_permission", params: { sessionId: sid, toolCall: read, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+        return;
+      }
       update(sid, { sessionUpdate: "tool_call", toolCallId: "c1", name: "run_command", kind: "execute", status: "pending", rawInput: { CommandLine: "rm -rf build" } });
       send({ id: 900, method: "session/request_permission", params: { sessionId: sid, toolCall: { name: "run_command", kind: "execute", rawInput: { CommandLine: "rm -rf build" } }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }] } });
+    }
+    else if (m.id === 901) {
+      const other = mcpCall("m2", "paperclip", "search_papers", { query: "chromatin" });
+      update("conv-1", other);
+      send({ id: 902, method: "session/request_permission", params: { sessionId: "conv-1", toolCall: other, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+    }
+    else if (m.id === 902) {
+      update("conv-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Read it." } });
+      send({ id: promptId, result: { stopReason: "end_turn" } });
     }
     else if (m.id === 900) {
       update("conv-1", { sessionUpdate: "tool_call", toolCallId: "c2", name: "mcp_writer_writer_stage_suggestions", kind: "other", status: "in_progress", rawInput: { suggestions: [{}, {}] } });
@@ -179,7 +206,7 @@ process.stdin.on("data", (chunk) => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const entries = () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv?: string[]; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown> });
+  const entries = () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv?: string[]; id?: number | string; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown> });
 
   it("opens a session with Writer's MCP server, picks model and mode, streams the reply and declines what nobody can approve", async () => {
     const events: AgentEvent[] = [];
@@ -199,6 +226,25 @@ process.stdin.on("data", (chunk) => {
     expect(sent.find((entry) => entry.result && "outcome" in entry.result)!.result).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
     expect(events).toContainEqual(expect.objectContaining({ kind: "status", stage: "declined" }));
     expect(events).toContainEqual({ kind: "tool", tool: "writer_stage_suggestions", summary: "staging 2 suggestions" });
+  });
+
+  it("reads agy 1.5's call_mcp_tool as the MCP tool it runs: Writer's own tools are named and allowed at every level, another server's are named with their server", async () => {
+    const events: AgentEvent[] = [];
+    const result = await runAgentTurn({ provider: "antigravity", prompt: "agy 1.5: read the aims.", runUrl: "http://127.0.0.1:1/api/agent-run/r5", workspaceDir: dir, toolAccess: "document", onEvent: (event) => events.push(event) });
+    expect(result).toMatchObject({ ok: true, text: "Read it." });
+    const tools = events.filter((event) => event.kind === "tool");
+    expect(tools).toEqual([
+      { kind: "tool", tool: "writer_read_document", summary: "reading the document from character 2330" },
+      { kind: "tool", tool: "search_papers (paperclip)", summary: "search_papers (paperclip)" }
+    ]);
+    // Writer's own read is allowed even at Document-only access; another server's tool is not, and the note says which.
+    const answers = entries().filter((entry) => entry.result && "outcome" in entry.result);
+    expect(answers.map((entry) => [entry.id, entry.result])).toEqual([
+      [901, { outcome: { outcome: "selected", optionId: "allow" } }],
+      [902, { outcome: { outcome: "selected", optionId: "deny" } }]
+    ]);
+    expect(events).toContainEqual(expect.objectContaining({ kind: "status", stage: "declined", detail: expect.stringContaining("search_papers (paperclip)") }));
+    expect(events.some((event) => JSON.stringify(event).includes("call_mcp_tool"))).toBe(false);
   });
 
   it("resumes a conversation without replaying its history, and says when it is gone", async () => {

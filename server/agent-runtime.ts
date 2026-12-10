@@ -495,8 +495,17 @@ interface ParserOutcome {
 }
 
 function stripMcpPrefix(toolName: string): string {
-  // Claude names MCP tools mcp__writer__x; Antigravity names them mcp_writer_x.
-  return toolName.replace(/^mcp__writer__/, "").replace(/^mcp__[^_]+__/, "").replace(/^mcp_writer_/, "");
+  // Claude names MCP tools mcp__server__tool, and Writer reads Antigravity's
+  // that way (acp-runtime.ts); agy before 1.5 named Writer's mcp_writer_tool.
+  if (toolName.startsWith("mcp__writer__")) {
+    return toolName.slice("mcp__writer__".length);
+  }
+  // Another server's tool says which server it is on: "search_papers (paperclip)".
+  const other = /^mcp__(.+?)__(.+)$/.exec(toolName);
+  if (other) {
+    return `${other[2]} (${other[1]})`;
+  }
+  return toolName.replace(/^mcp_writer_/, "");
 }
 
 /** A command line as the user would type it: Codex wraps each in `/bin/zsh -lc "…"` (or passes argv), which says nothing. */

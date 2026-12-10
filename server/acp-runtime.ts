@@ -63,7 +63,7 @@ const READ_KINDS = new Set(["read", "search", "fetch", "think"]);
  * reading its answer is pre-approved (hop-commands.ts).
  */
 export function permits(toolAccess: AiToolAccess, call: ToolCallInfo): boolean {
-  if (isWriterTool(call.name ?? "")) return true;
+  if (isWriterTool(readToolCall(call).name)) return true;
   if (toolAccess === "full" && isPreapprovedHopCommand(toolCallInput(call).command)) return true;
   return toolAccess !== "document" && READ_KINDS.has(call.kind ?? "");
 }
@@ -85,6 +85,24 @@ export function toolCallInput(call: ToolCallInfo): Record<string, unknown> {
   const command = typeof input.CommandLine === "string" ? input.CommandLine : input.command;
   const description = typeof input.toolSummary === "string" ? input.toolSummary : input.description;
   return { ...input, ...(command !== undefined ? { command } : {}), ...(description !== undefined ? { description } : {}) };
+}
+
+/**
+ * A tool call as Writer reads it: the tool that runs and its own input.
+ * agy 1.5 runs every MCP tool through one tool, call_mcp_tool, whose input
+ * names the server and the tool ({ServerName, ToolName, Arguments}); that is
+ * read as the MCP tool itself, named as Claude names it
+ * (mcp__writer__writer_read_document). Earlier agy named the MCP tool
+ * directly (mcp_writer_writer_read_document).
+ */
+export function readToolCall(call: ToolCallInfo): { name: string; input: Record<string, unknown> } {
+  const name = call.name ?? call.title ?? "";
+  const input = toolCallInput(call);
+  if (name === "call_mcp_tool" && typeof input.ServerName === "string" && typeof input.ToolName === "string") {
+    const args = input.Arguments && typeof input.Arguments === "object" && !Array.isArray(input.Arguments) ? input.Arguments as Record<string, unknown> : {};
+    return { name: `mcp__${input.ServerName}__${input.ToolName}`, input: args };
+  }
+  return { name, input };
 }
 
 /**
@@ -124,10 +142,11 @@ export class AcpUpdateMapper {
         this.messageOpen = false;
         this.thinking = false;
         const id = typeof update.toolCallId === "string" ? update.toolCallId : null;
-        const name = typeof update.name === "string" ? update.name : typeof update.title === "string" ? update.title : "tool";
         if (!id || this.announced.has(id)) return [];
         this.announced.add(id);
-        return [{ kind: "tool", tool: this.toolName(name), summary: this.summarize(name, toolCallInput(update as ToolCallInfo)) }];
+        const call = readToolCall(update as ToolCallInfo);
+        const name = call.name || "tool";
+        return [{ kind: "tool", tool: this.toolName(name), summary: this.summarize(name, call.input) }];
       }
       case "plan": {
         const entries = Array.isArray(update.entries) ? update.entries as Array<{ content?: string; status?: string }> : [];
@@ -197,7 +216,8 @@ export async function runAcpTurn(options: AgentTurnOptions, command: string, mcp
       const call = (message.params?.toolCall ?? {}) as ToolCallInfo;
       const answer = permissionAnswer(toolAccess, call, (message.params?.options ?? []) as PermissionOption[]);
       if (!permits(toolAccess, call)) {
-        const what = helpers.summarize(call.name ?? call.title ?? "an action", toolCallInput(call));
+        const tool = readToolCall(call);
+        const what = helpers.summarize(tool.name || "an action", tool.input);
         onEvent({ kind: "status", stage: "declined", detail: `Declined: ${what} (nobody can approve it in a background run)` });
       }
       write({ id: message.id, result: answer });
