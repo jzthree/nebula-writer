@@ -9,6 +9,8 @@ const captured: {
   statusUpdates: Array<{ id: string; status: string; note?: string }>;
   chat: WriterChatMessage[];
   catalogFetches: boolean[];
+  /** Antigravity's models as `agy models` lists them; null leaves Antigravity out of the catalog. */
+  antigravityModels: Array<{ id: string; label: string; source: "catalog" }> | null;
   imageUploads: Array<Record<string, unknown>>;
   steers: Array<{ runId: string; text: string }>;
   stops: string[];
@@ -20,6 +22,7 @@ const captured: {
   statusUpdates: [],
   chat: [],
   catalogFetches: [],
+  antigravityModels: null,
   imageUploads: [],
   steers: [],
   stops: [],
@@ -96,7 +99,19 @@ vi.mock("../src/word/writerClient", () => ({
           allowsCustomModel: true,
           discoveredAt: new Date().toISOString(),
           notes: ["Catalog from codex debug models."]
-        }
+        },
+        ...(captured.antigravityModels ? [{
+          provider: "antigravity",
+          available: true,
+          version: "1.5.27",
+          path: "/usr/local/bin/agy",
+          models: captured.antigravityModels,
+          reasoning: null,
+          defaults: { model: null, reasoning: null, source: null },
+          allowsCustomModel: true,
+          discoveredAt: new Date().toISOString(),
+          notes: []
+        }] : [])
       ]
     };
   },
@@ -318,6 +333,7 @@ beforeEach(async () => {
   captured.statusUpdates = [];
   captured.chat = [];
   captured.catalogFetches = [];
+  captured.antigravityModels = null;
   window.localStorage.clear();
   mock = new MockWordHost({
     paragraphs: sampleGrantDocument(),
@@ -722,6 +738,53 @@ describe("Word task pane", () => {
     // Claude's catalog has no speed tiers, so there is no Speed menu.
     fireEvent.change(screen.getByLabelText("AI provider"), { target: { value: "claude" } });
     await waitFor(() => expect(screen.queryByLabelText("Speed")).not.toBeInTheDocument());
+  });
+
+  it("asks again for a model list that came back empty, until the models arrive", async () => {
+    // agy could not reach Google when the sidecar listed its models.
+    captured.antigravityModels = [];
+    await renderPane();
+    fireEvent.change(screen.getByLabelText("AI provider"), { target: { value: "antigravity" } });
+    expect(screen.queryByRole("option", { name: "Gemini 4 Carbon (High)" })).not.toBeInTheDocument();
+    const before = captured.catalogFetches.length;
+
+    // Back online: the next ask (here, the pane coming back into focus) lists them.
+    captured.antigravityModels = [{ id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", source: "catalog" }];
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(screen.getByRole("option", { name: "Gemini 4 Carbon (High)" })).toBeInTheDocument());
+    // An ordinary ask: the sidecar keeps the lists it has and lists an empty one again.
+    expect(captured.catalogFetches.slice(before)).toEqual([false]);
+
+    // A full list is not asked for again.
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(captured.catalogFetches.length).toBe(before + 1);
+  });
+
+  it("asks again on its own for an empty model list, less often each time", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      captured.antigravityModels = [];
+      await renderPane();
+      const before = captured.catalogFetches.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_000); });
+      expect(captured.catalogFetches.length).toBe(before);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(captured.catalogFetches.length).toBe(before + 1);
+      // Still empty: the next ask waits a minute.
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      expect(captured.catalogFetches.length).toBe(before + 1);
+      captured.antigravityModels = [{ id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", source: "catalog" }];
+      await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+      expect(captured.catalogFetches.length).toBe(before + 2);
+      fireEvent.change(screen.getByLabelText("AI provider"), { target: { value: "antigravity" } });
+      expect(screen.getByRole("option", { name: "Gemini 4 Carbon (High)" })).toBeInTheDocument();
+      // The list is in: no more asks.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+      expect(captured.catalogFetches.length).toBe(before + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("passes the chosen model and reasoning level to the request", async () => {

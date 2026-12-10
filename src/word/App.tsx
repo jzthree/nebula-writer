@@ -146,6 +146,9 @@ const SNAPSHOT_POLL_MS = 20_000;
 const SNAPSHOT_STALE_THROTTLE_MS = 3_000;
 const CONTEXT_PUSH_DEBOUNCE_MS = 700;
 const HEALTH_POLL_MS = 30_000;
+/** A model list that came back empty is asked for again after this, doubling up to the cap. */
+const EMPTY_CATALOG_RETRY_MS = 30_000;
+const EMPTY_CATALOG_RETRY_MAX_MS = 10 * 60_000;
 /** After Stop, how long to wait for the run's last answer (with what it kept) before giving up on it. */
 const STOP_ANSWER_WAIT_MS = 20_000;
 
@@ -1021,6 +1024,33 @@ export function App() {
     }
     providerVersionsRef.current = providerVersions;
   }, [catalogs, loadCatalog, providerVersions]);
+
+  // A CLI that listed no models (agy offline for a moment, a slow start) is
+  // asked again until its list arrives: after 30 s, then less often, and
+  // whenever the pane comes back into focus. The sidecar keeps an empty list
+  // for only 30 s, so each ask lists again.
+  const catalogEmpty = Boolean(catalogs?.some((catalog) => catalog.available && !catalog.models.length));
+  const emptyCatalogTriesRef = useRef(0);
+  useEffect(() => {
+    if (!catalogEmpty) {
+      emptyCatalogTriesRef.current = 0;
+      return;
+    }
+    if (catalogLoading || sidecarStatus !== "ok") {
+      return;
+    }
+    const delay = Math.min(EMPTY_CATALOG_RETRY_MS * 2 ** emptyCatalogTriesRef.current, EMPTY_CATALOG_RETRY_MAX_MS);
+    const timer = setTimeout(() => {
+      emptyCatalogTriesRef.current += 1;
+      void loadCatalog(false);
+    }, delay);
+    const onFocus = () => void loadCatalog(false);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [catalogEmpty, catalogLoading, catalogs, loadCatalog, sidecarStatus]);
 
   const syncSessionSuggestions = useCallback(async (reason: "restore" | "update") => {
     const sessionId = sessionIdRef.current;
