@@ -3,13 +3,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { proposeChanges, vettingCliRunner } from "../server/ai";
-import { carryClaudeSession, claudeAccounts, claudeRunOrder, isClaudeLimitText, noteClaudeLimit, resetClaudeAccounts } from "../server/claude-accounts";
+import { carryClaudeSession, claudeAccounts, claudeRunOrder, isClaudeLimitText, isClaudeSignedOutText, noteClaudeLimit, resetClaudeAccounts } from "../server/claude-accounts";
 import type { AiRequest } from "../src/shared";
 
 const request: AiRequest = { provider: "claude", instruction: "Tighten the text", mode: "global", documentHtml: "", documentText: "The study will enroll participants.", selection: null };
 const LIMIT = "You've hit your weekly limit · resets Nov 29 at 4pm (America/Chicago)";
 
-const ENV_KEYS = ["WRITER_ALLOW_CLI", "WRITER_CLAUDE_PATH", "WRITER_CODEX_PATH", "WRITER_CLAUDE_ACCOUNTS", "WRITER_SENTENCE_VETTING", "WRITER_AI_ENGINE", "CLAUDE_CONFIG_DIR", "WRITER_CLAUDE_CONFIG_DIR", "WRITER_HOP_HOME", "FAKE_LIMITED", "FAKE_DEFAULT_DIR"];
+const ENV_KEYS = ["WRITER_ALLOW_CLI", "WRITER_CLAUDE_PATH", "WRITER_CODEX_PATH", "WRITER_CLAUDE_ACCOUNTS", "WRITER_SENTENCE_VETTING", "WRITER_AI_ENGINE", "CLAUDE_CONFIG_DIR", "WRITER_CLAUDE_CONFIG_DIR", "WRITER_HOP_HOME", "FAKE_LIMITED", "FAKE_SIGNED_OUT", "FAKE_DEFAULT_DIR"];
 const savedEnv: Record<string, string | undefined> = {};
 let dir: string;
 let log: string;
@@ -17,7 +17,7 @@ let team: string;
 
 /**
  * A stand-in Claude: the default login (no CLAUDE_CONFIG_DIR) is out of usage,
- * the team folder answers. Agentic turns (stream-json) and one-shot checks
+ * the team folder answers, and a folder in FAKE_SIGNED_OUT has no login. Agentic turns (stream-json) and one-shot checks
  * (-p --output-format json) both; every call is logged with its account.
  */
 function installFakeClaude(): void {
@@ -33,8 +33,9 @@ function installFakeClaude(): void {
     "const config = process.env.CLAUDE_CONFIG_DIR && process.env.CLAUDE_CONFIG_DIR !== process.env.FAKE_DEFAULT_DIR ? process.env.CLAUDE_CONFIG_DIR : 'default';",
     "const account = process.env.ANTHROPIC_API_KEY ? 'key:' + process.env.ANTHROPIC_API_KEY : config;",
     "const resume = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null;",
-    "const limited = (process.env.FAKE_LIMITED ?? 'default,key:sk-spent').split(',').includes(account);",
-    "const limitText = account === 'key:sk-spent' ? 'Your credit balance is too low to access the Anthropic API.' : LIMIT;",
+    "const signedOut = (process.env.FAKE_SIGNED_OUT ?? '').split(',').includes(account);",
+    "const limited = signedOut || (process.env.FAKE_LIMITED ?? 'default,key:sk-spent').split(',').includes(account);",
+    "const limitText = signedOut ? 'Not logged in · Please run /login' : account === 'key:sk-spent' ? 'Your credit balance is too low to access the Anthropic API.' : LIMIT;",
     "const answer = account.startsWith('key:') ? 'Answered on the API key.' : account === 'default' ? 'Answered on the default login.' : 'Answered on the team account.';",
     "const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
     "if (args.includes('--input-format')) {",
@@ -49,7 +50,7 @@ function installFakeClaude(): void {
     "  process.stdin.on('end', () => process.exit(0));",
     "} else {",
     "  fs.appendFileSync(log, JSON.stringify({ kind: 'check', account }) + '\\n');",
-    "  out(limited ? { type: 'result', is_error: true, result: LIMIT } : { type: 'result', is_error: false, result: 'CHECKED' });",
+    "  out(limited ? { type: 'result', is_error: true, result: limitText } : { type: 'result', is_error: false, result: 'CHECKED' });",
     "  process.exit(limited ? 1 : 0);",
     "}"
   ].join("\n"), "utf8");
@@ -104,6 +105,8 @@ describe("Claude accounts (WRITER_CLAUDE_ACCOUNTS)", () => {
     expect(isClaudeLimitText("You've reached your Fable limit. Run /usage-credits to continue")).toBe(true);
     expect(isClaudeLimitText("You've hit your 5-hour limit · resets 6:50pm")).toBe(true);
     expect(isClaudeLimitText("Not logged in · Please run /login")).toBe(false);
+    expect(isClaudeSignedOutText("Not logged in · Please run /login")).toBe(true);
+    expect(isClaudeSignedOutText(LIMIT)).toBe(false);
   });
 
   it("with no accounts configured, a run out of usage says so, as before", async () => {
@@ -153,6 +156,65 @@ describe("Claude accounts (WRITER_CLAUDE_ACCOUNTS)", () => {
     expect(response.message).toContain("API key file");
     expect(calls()).toEqual([]);
   });
+
+  it("passes a run on from an account Claude Code is not signed in to, and when the accounts run out answers with the limit, not the missing login", async () => {
+    const science = join(dir, ".claude-science");
+    mkdirSync(science);
+    process.env.WRITER_CLAUDE_ACCOUNTS = `default,${science},${team}`;
+    process.env.FAKE_SIGNED_OUT = science;
+    const ran = await proposeChanges(request);
+    expect(ran.message).toContain("Answered on the team account.");
+    expect(ran.activity?.at(-1)?.summary).toBe("Ran on the Claude account claude_team (default is at the usage limit; Claude Code is not signed in to claude-science).");
+    expect(calls().map((call) => call.account)).toEqual(["default", science, team]);
+    // The next run skips both.
+    await proposeChanges(request);
+    expect(calls().slice(3).map((call) => call.account)).toEqual([team]);
+
+    // Every account with a login at its limit, the last one tried with none: the answer is the limit.
+    resetClaudeAccounts();
+    writeFileSync(log, "");
+    process.env.WRITER_CLAUDE_ACCOUNTS = `default,${team},${science}`;
+    process.env.FAKE_LIMITED = `default,${team}`;
+    const spent = await proposeChanges(request);
+    expect(spent.message).toMatch(/could not complete this request: You've hit your weekly limit/);
+    expect(spent.message).not.toMatch(/logged in|\/login/i);
+    expect(calls().map((call) => call.account)).toEqual(["default", team, science]);
+  }, 30_000);
+
+  it("with the accounts hop reads at their limit for the model and the one left not signed in, asks the first anyway and says which has room first", async () => {
+    const home = join(dir, "home");
+    const now = Date.now();
+    const fable = (hours: number) => ({ label: "Fable week", percent: 100, resetsAt: now + hours * 3_600_000, model: "Fable", models: null });
+    const hop = makeHop(home, { default: [fable(72)], claude_a: [fable(20)] });
+    const science = join(home, ".claude-science");
+    mkdirSync(science);
+    const readings = JSON.parse(readFileSync(join(hop, "usage-readings.json"), "utf8")) as Record<string, unknown>;
+    // hop has no reading for a folder Claude Code is not signed in to.
+    writeFileSync(join(hop, "usage-readings.json"), JSON.stringify({ ...readings, [`claude:${science}`]: { at: now, usage: { available: false } } }));
+    process.env.WRITER_HOP_HOME = hop;
+    process.env.CLAUDE_CONFIG_DIR = join(home, ".claude");
+    process.env.FAKE_DEFAULT_DIR = join(home, ".claude");
+    process.env.FAKE_LIMITED = `default,${join(home, ".claude_a")}`;
+    process.env.FAKE_SIGNED_OUT = science;
+
+    const response = await proposeChanges({ ...request, modelOptions: { model: "claude-fable-5-2", reasoning: null } });
+
+    expect(calls().map((call) => call.account)).toEqual([science, "default"]);
+    expect(response.message).toMatch(/could not complete this request: You've hit your weekly limit/);
+    expect(response.message).not.toMatch(/logged in|\/login/i);
+    expect(response.message).toMatch(/Every Claude account is at its limit for this model; claude_a has room again first, .+\.$/);
+    expect(response.activity?.at(-1)?.summary).toMatch(/^Ran on the Claude account default \(Claude Code is not signed in to claude-science; claude_a is at its usage limit until .+\)\.$/);
+  }, 30_000);
+
+  it("a sentence check passes over an account Claude Code is not signed in to", async () => {
+    const science = join(dir, ".claude-science");
+    mkdirSync(science);
+    process.env.WRITER_CLAUDE_ACCOUNTS = `${science},${team}`;
+    process.env.FAKE_SIGNED_OUT = science;
+    const runner = vettingCliRunner("antigravity");
+    expect(await runner!("Is this sentence supported?", "You check sentences.", null, undefined)).toBe("CHECKED");
+    expect(calls().map((call) => call.account)).toEqual([science, team]);
+  }, 30_000);
 
   it("a sentence check that finds its account out of usage runs on the next one", async () => {
     process.env.WRITER_CLAUDE_ACCOUNTS = `default,${team}`;

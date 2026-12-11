@@ -28,7 +28,9 @@ import { blockedFor, hopAccounts } from "./hop-accounts";
  * hop to be used up first; then the most room for the run's model by hop's
  * latest reading; then accounts with no reading (an API key), as listed. An
  * account at its limit — by hop's reading, or because it just stopped a run —
- * is skipped until it has room again.
+ * is skipped until it has room again. An account Claude Code is not signed in
+ * to ("Not logged in · Please run /login") passes the run on the same way,
+ * and is skipped for a while.
  */
 
 export interface ClaudeAccount {
@@ -46,6 +48,7 @@ const DEFAULT_ACCOUNT: ClaudeAccount = { dir: null, label: "default" };
 export const CLAUDE_LIMIT_COOLDOWN_MS = 30 * 60_000;
 
 const limitedUntil = new Map<string, number>();
+const signedOutUntil = new Map<string, number>();
 const scope = new AsyncLocalStorage<ClaudeAccount>();
 
 function keyOf(account: ClaudeAccount): string {
@@ -97,15 +100,38 @@ export function noteClaudeLimit(account: ClaudeAccount, now: number = Date.now()
   limitedUntil.set(keyOf(account), now + CLAUDE_LIMIT_COOLDOWN_MS);
 }
 
+/** Claude Code's words when the account it runs as has no login ("Not logged in · Please run /login"). */
+export function isClaudeSignedOutText(text: string): boolean {
+  return /\bNot logged in\b|\bPlease run \/login\b/i.test(text);
+}
+
+/** Claude Code said it is not signed in to this account: skip it for a while (it may be signed in meanwhile). */
+export function noteClaudeSignedOut(account: ClaudeAccount, now: number = Date.now()): void {
+  signedOutUntil.set(keyOf(account), now + CLAUDE_LIMIT_COOLDOWN_MS);
+}
+
+export interface ClaudeWaiting {
+  account: ClaudeAccount;
+  /** When it has room again (null: unknown). */
+  until: number | null;
+  /** Left out because Claude Code is not signed in to it, not for its limit. */
+  signedOut?: boolean;
+}
+
 /**
  * The accounts a run may use, in the order to try them, with those at their
- * limit left out; `waiting` says until when each left out is (null: unknown).
+ * limit (or not signed in) left out; `waiting` says until when each left out
+ * is (null: unknown).
  */
-export function claudeRunOrder(model: string | null, env: NodeJS.ProcessEnv = process.env, now: number = Date.now(), home: string = homedir()): { order: ClaudeAccount[]; waiting: Array<{ account: ClaudeAccount; until: number | null }> } {
+export function claudeRunOrder(model: string | null, env: NodeJS.ProcessEnv = process.env, now: number = Date.now(), home: string = homedir()): { order: ClaudeAccount[]; waiting: ClaudeWaiting[] } {
   const readings = new Map(hopAccounts("claude", env, home).map((account) => [resolve(account.dir), account]));
   const order: Array<{ account: ClaudeAccount; rank: number; headroom: number; index: number }> = [];
-  const waiting: Array<{ account: ClaudeAccount; until: number | null }> = [];
+  const waiting: ClaudeWaiting[] = [];
   claudeAccounts(env, home).forEach((account, index) => {
+    if ((signedOutUntil.get(keyOf(account)) ?? 0) > now) {
+      waiting.push({ account, until: null, signedOut: true });
+      return;
+    }
     // An API key has no reading: its credit is known only by running on it.
     const reading = account.keyFile ? undefined : readings.get(account.dir ?? defaultDir(env, home));
     const state = blockedFor(reading?.usage ?? null, model, now);
@@ -222,22 +248,27 @@ export function carryClaudeSession(sessionId: string, account: ClaudeAccount, en
 
 /**
  * Run `attempt` on the first account with room, and when Claude says that
- * account is out of usage, again on the next one with room. A session goes
- * along (carryClaudeSession), or starts fresh if its transcript cannot be
- * found or copied — the conversation recap Writer sends with every request
- * carries the context then. A thrown error that is a limit counts the same way.
+ * account is out of usage (or not signed in), again on the next one with
+ * room. A session goes along (carryClaudeSession), or starts fresh if its
+ * transcript cannot be found or copied — the conversation recap Writer sends
+ * with every request carries the context then. `failure` gives the words of
+ * an outcome that failed (null when it did not); a thrown error counts the
+ * same way. When an account that is not signed in leaves no account with
+ * room, the first listed is asked anyway: its answer says it is at its
+ * limit, and when it resets.
  */
 export async function onClaudeAccounts<T>(
   sessionId: string | null,
   attempt: (sessionId: string | null) => Promise<T>,
-  hitLimit: (outcome: T) => boolean,
+  failure: (outcome: T) => string | null,
   options: { model?: string | null; env?: NodeJS.ProcessEnv; home?: string } = {}
-): Promise<{ outcome: T; account: ClaudeAccount; movedFrom: ClaudeAccount[]; waiting: Array<{ account: ClaudeAccount; until: number | null }> }> {
+): Promise<{ outcome: T; account: ClaudeAccount; movedFrom: ClaudeAccount[]; signedOut: ClaudeAccount[]; waiting: ClaudeWaiting[] }> {
   const env = options.env ?? process.env;
   const home = options.home ?? homedir();
   const model = options.model ?? null;
   const tried = new Set<string>();
   const movedFrom: ClaudeAccount[] = [];
+  const signedOut: ClaudeAccount[] = [];
   const first = claudeRunOrder(model, env, Date.now(), home);
   // With every account at its limit, the first is asked anyway: its answer says so, and when it resets.
   let account: ClaudeAccount = first.order[0] ?? claudeAccounts(env, home)[0];
@@ -251,42 +282,48 @@ export async function onClaudeAccounts<T>(
     }
   };
   let session = carry(account, sessionId);
+  // The last account that said it is at its limit: the answer when the accounts run out on one with no login.
+  let lastLimit: { outcome: T | undefined; thrown: unknown; account: ClaudeAccount } | null = null;
+  const stopOf = (text: string | null): "limit" | "signed-out" | null =>
+    text === null ? null : isClaudeLimitText(text) ? "limit" : isClaudeSignedOutText(text) ? "signed-out" : null;
   for (;;) {
     tried.add(keyOf(account));
     const current: ClaudeAccount = account;
     let outcome: T | undefined;
-    let limited = false;
+    let stop: "limit" | "signed-out" | null;
+    let thrown: unknown = null;
     try {
       outcome = await scope.run(current, () => attempt(session));
-      limited = hitLimit(outcome);
+      stop = stopOf(failure(outcome));
     } catch (error) {
-      if (!isClaudeLimitText(error instanceof Error ? error.message : String(error))) {
-        throw error;
-      }
-      limited = true;
-      noteClaudeLimit(current);
-      const next = claudeRunOrder(model, env, Date.now(), home).order.find((candidate) => !tried.has(keyOf(candidate)));
-      if (!next) throw error;
-      movedFrom.push(current);
-      account = next;
-      session = carry(next, session);
-      continue;
+      stop = stopOf(error instanceof Error ? error.message : String(error));
+      if (!stop) throw error;
+      thrown = error;
     }
-    if (limited) {
+    if (stop === "limit") {
       noteClaudeLimit(current);
-      const next = claudeRunOrder(model, env, Date.now(), home).order.find((candidate) => !tried.has(keyOf(candidate)));
-      if (next) {
-        movedFrom.push(current);
-        account = next;
-        session = carry(next, session);
-        continue;
-      }
+      lastLimit = { outcome, thrown, account: current };
+    } else if (stop === "signed-out") {
+      noteClaudeSignedOut(current);
+      signedOut.push(current);
     }
-    return { outcome: outcome as T, account: current, movedFrom, waiting: first.waiting };
+    const untried = (candidate: ClaudeAccount) => !tried.has(keyOf(candidate));
+    const next = stop === null ? undefined : claudeRunOrder(model, env, Date.now(), home).order.find(untried)
+      // No login here and no account with room left: the first listed is asked anyway, for its own answer.
+      ?? (stop === "signed-out" ? claudeAccounts(env, home).find((candidate) => untried(candidate) && (signedOutUntil.get(keyOf(candidate)) ?? 0) <= Date.now()) : undefined);
+    if (!next) {
+      const answer = stop === "signed-out" && lastLimit ? lastLimit : { outcome, thrown, account: current };
+      if (answer.thrown) throw answer.thrown;
+      return { outcome: answer.outcome as T, account: answer.account, movedFrom: movedFrom.filter((entry) => entry !== answer.account), signedOut, waiting: first.waiting };
+    }
+    movedFrom.push(current);
+    account = next;
+    session = carry(next, session);
   }
 }
 
 /** For tests. */
 export function resetClaudeAccounts(): void {
   limitedUntil.clear();
+  signedOutUntil.clear();
 }
