@@ -24,7 +24,7 @@
 import { spawn } from "node:child_process";
 import type { AiToolAccess } from "../src/shared";
 import type { AgentEvent, AgentTurnOptions, AgentTurnResult } from "./agent-runtime";
-import { antigravityLaunch } from "./antigravity-accounts";
+import { AntigravityModelUnavailableError, antigravityLaunch } from "./antigravity-accounts";
 import { isPreapprovedHopCommand } from "./hop-commands";
 import { getProviderCatalog } from "./model-catalog";
 
@@ -272,12 +272,12 @@ export async function runAcpTurn(options: AgentTurnOptions, command: string, mcp
   const turn = (async (): Promise<AgentTurnResult> => {
     await request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     const mcpServers = [{ name: "writer", command: mcpServer.command, args: mcpServer.args, env: Object.entries(mcpServer.env).map(([name, value]) => ({ name, value })) }];
-    let session: { sessionId?: string; models?: { currentModelId?: string; availableModels?: Array<{ modelId: string }> } };
+    let session: { sessionId?: string; models?: { currentModelId?: string; availableModels?: Array<{ modelId: string; name?: string }> } | null };
     if (options.sessionId) {
-      await request("session/load", { sessionId: options.sessionId, cwd: options.workspaceDir, mcpServers }).catch((error: Error) => {
+      const loaded = await request<typeof session | null>("session/load", { sessionId: options.sessionId, cwd: options.workspaceDir, mcpServers }).catch((error: Error) => {
         throw new AcpError(`Could not resume Antigravity conversation ${options.sessionId}: session not found (${error.message})`);
       });
-      session = { sessionId: options.sessionId };
+      session = { ...(loaded ?? {}), sessionId: options.sessionId };
     } else {
       session = await request("session/new", { cwd: options.workspaceDir, mcpServers });
     }
@@ -288,8 +288,17 @@ export async function runAcpTurn(options: AgentTurnOptions, command: string, mcp
     // Writer's own data dir has none of the user's settings: start it on the model they chose as default.
     const model = options.modelOptions?.model?.trim()
       || (antigravityDataDirArgs(toolAccess).length ? (await getProviderCatalog("antigravity").catch(() => null))?.defaults.model ?? null : null);
+    // The models this account offers (accounts can be on different plans): one it does not
+    // offer, or turns down, goes to the next account (antigravity-accounts.ts).
+    const offered = session.models?.availableModels ?? [];
+    const offeredNames = offered.map((entry) => entry.name || entry.modelId);
+    if (model && offered.length && !offered.some((entry) => entry.modelId === model)) {
+      throw new AntigravityModelUnavailableError(model, options.antigravityAccount, offeredNames);
+    }
     if (model && model !== session.models?.currentModelId) {
-      await request("session/set_model", { sessionId, modelId: model });
+      await request("session/set_model", { sessionId, modelId: model }).catch((error: Error) => {
+        throw new AntigravityModelUnavailableError(model, options.antigravityAccount, offeredNames, error.message);
+      });
     }
     await request("session/set_mode", { sessionId, modeId: antigravityModeFor(toolAccess) }).catch(() => undefined);
     streaming = true;

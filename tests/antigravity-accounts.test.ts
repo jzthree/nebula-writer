@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { proposeChanges } from "../server/ai";
-import { antigravityAccounts, antigravityLaunch, antigravityLimitText, antigravityRunOrder, noteAntigravityLimit, resetAntigravityAccounts, resetDelayMs } from "../server/antigravity-accounts";
+import { ANTIGRAVITY_MODEL_RECHECK_MS, AntigravityModelUnavailableError, antigravityAccounts, antigravityLaunch, antigravityLimitText, antigravityRunOrder, noteAntigravityLimit, onAntigravityAccounts, resetAntigravityAccounts, resetDelayMs, type AntigravityAccount } from "../server/antigravity-accounts";
 import type { AiRequest } from "../src/shared";
 
 const QUOTA_NOTICE = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 68h48m10s.";
@@ -87,6 +87,46 @@ describe("Writer's Antigravity accounts", () => {
     const marked = hopHome({ a: { meters: [meter("Gemini week", 80, NOW + 3_600_000)] }, b: { meters: [meter("Gemini week", 10, NOW + 3_600_000)] } }, { spendFirst: [join(dir, "home", ".gemini_a")] });
     noteAntigravityLimit({ dir: null, label: "default" }, QUOTA_NOTICE, NOW);
     expect(antigravityRunOrder(null, "full", marked.env, NOW, marked.home).order.map((account) => account.label)).toEqual(["a", "b"]);
+  });
+
+  it("go on with the next account when one does not offer the model, skip it for that model for a while, and say so when no account can run it", async () => {
+    const env = { WRITER_ANTIGRAVITY_ACCOUNTS: "default,/x/.gemini_h,/x/.gemini_full", WRITER_HOP_HOME: "off" } as NodeJS.ProcessEnv;
+    const notes: string[] = [];
+    const tried: string[] = [];
+    let model = "gemini-4-carbon-high";
+    // The default login is out of quota; h's plan offers only Gemini 4 Hydrogen (as agy says when the session opens).
+    const attempt = async (account: AntigravityAccount, sessionId: string | null) => {
+      tried.push(`${account.label} ${sessionId}`);
+      if (account.label === "default") return { text: QUOTA_NOTICE, sessionId };
+      if (account.label === "h" && !model.startsWith("gemini-4-hydrogen")) throw new AntigravityModelUnavailableError(model, account, ["Gemini 4 Hydrogen (High)"]);
+      return { text: `Answer from ${account.label}`, sessionId };
+    };
+    const run = (accounts: NodeJS.ProcessEnv = env) => onAntigravityAccounts({ model, toolAccess: "full", canSwitch: () => true, onNote: (note) => notes.push(note), env: accounts, home: dir }, attempt, "conv-1");
+
+    const first = await run();
+    expect(first.result.text).toBe("Answer from full");
+    expect(tried).toEqual(["default conv-1", "h conv-1", "full conv-1"]);
+    expect(notes.at(-1)).toMatch(/^Running on the Antigravity account full \(default is at its quota until .+; h does not offer gemini-4-carbon-high\)\.$/);
+
+    // The next run goes straight past h for that model, and still to h for one it offers.
+    tried.length = 0;
+    await run();
+    expect(tried).toEqual(["full conv-1"]);
+    expect(antigravityRunOrder(model, "full", env, Date.now(), dir).lacking.map((account) => account.label)).toEqual(["h"]);
+    expect(antigravityRunOrder(model, "full", env, Date.now() + ANTIGRAVITY_MODEL_RECHECK_MS + 1_000, dir).lacking).toEqual([]);
+    model = "gemini-4-hydrogen-high";
+    tried.length = 0;
+    expect((await run()).result.text).toBe("Answer from h");
+    expect(tried).toEqual(["h conv-1"]);
+
+    // With no other account that can run it, the answer says why.
+    resetAntigravityAccounts();
+    model = "gemini-4-carbon-high";
+    const short = { WRITER_ANTIGRAVITY_ACCOUNTS: "default,/x/.gemini_h", WRITER_HOP_HOME: "off" } as NodeJS.ProcessEnv;
+    await expect(run(short)).rejects.toThrow(/^The Antigravity account h does not offer gemini-4-carbon-high; it offers Gemini 4 Hydrogen \(High\)\. No other Antigravity account can run it now: default is at its quota until .+\.$/);
+    notes.length = 0;
+    await run(short);
+    expect(notes[0]).toMatch(/^No Antigravity account can run gemini-4-carbon-high now: default is at its quota until .+; h does not offer gemini-4-carbon-high\.$/);
   });
 
   it("read agy's quota notice and its reset time, not a long reply that mentions a quota", () => {

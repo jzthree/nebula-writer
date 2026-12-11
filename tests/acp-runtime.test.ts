@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AntigravityModelUnavailableError } from "../server/antigravity-accounts";
 import { AcpUpdateMapper, antigravityDataDirArgs, antigravityModeFor, antigravityPermissionArgs, permissionAnswer, permits, readToolCall, toolCallInput } from "../server/acp-runtime";
 import { runAgentTurn, type AgentEvent } from "../server/agent-runtime";
 import { parseAntigravityModels, parseAntigravitySettingsDefaults } from "../server/model-catalog";
@@ -162,8 +163,11 @@ process.stdin.on("data", (chunk) => {
     else if (m.method === "session/load") {
       update(m.params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD HISTORY" } });
       if (m.params.sessionId === "gone") send({ id: m.id, error: { code: -32000, message: "conversation not found" } });
+      // An account whose plan offers only Gemini 4 Hydrogen lists just those models.
+      else if (m.params.sessionId === "hydrogen-only") send({ id: m.id, result: { models: { currentModelId: "gemini-4-hydrogen-high", availableModels: [{ modelId: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" }, { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" }] } } });
       else send({ id: m.id, result: {} });
     }
+    else if (m.method === "session/set_model" && m.params.modelId === "gemini-4-unknown") send({ id: m.id, error: { code: -32602, message: "Unknown model ID: gemini-4-unknown" } });
     else if (m.method === "session/set_model" || m.method === "session/set_mode") send({ id: m.id, result: {} });
     else if (m.method === "session/cancel") send({ id: promptId, result: { stopReason: "cancelled" } });
     else if (m.method === "session/prompt") {
@@ -226,6 +230,24 @@ process.stdin.on("data", (chunk) => {
     expect(sent.find((entry) => entry.result && "outcome" in entry.result)!.result).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
     expect(events).toContainEqual(expect.objectContaining({ kind: "status", stage: "declined" }));
     expect(events).toContainEqual({ kind: "tool", tool: "writer_stage_suggestions", summary: "staging 2 suggestions" });
+  });
+
+  it("says when the account does not offer the model, before the prompt: left out of the models the session lists, or turned down by agy", async () => {
+    const base = { provider: "antigravity" as const, prompt: "Tighten the aims.", runUrl: "http://127.0.0.1:1/api/agent-run/r6", workspaceDir: dir, toolAccess: "full" as const, onEvent: () => undefined };
+    const listed = runAgentTurn({ ...base, sessionId: "hydrogen-only", modelOptions: { model: "gemini-4-carbon-high", reasoning: null } });
+    await expect(listed).rejects.toBeInstanceOf(AntigravityModelUnavailableError);
+    await expect(listed).rejects.toThrow("The Antigravity account default does not offer gemini-4-carbon-high; it offers Gemini 4 Hydrogen (High), Gemini 4 Hydrogen (Low).");
+    expect(entries().some((entry) => entry.method === "session/set_model" || entry.method === "session/prompt")).toBe(false);
+
+    const refused = runAgentTurn({ ...base, modelOptions: { model: "gemini-4-unknown", reasoning: null } });
+    await expect(refused).rejects.toBeInstanceOf(AntigravityModelUnavailableError);
+    await expect(refused).rejects.toThrow("The Antigravity account default does not offer gemini-4-unknown (Unknown model ID: gemini-4-unknown).");
+    expect(entries().some((entry) => entry.method === "session/prompt")).toBe(false);
+
+    // A model the account lists is set and run as before.
+    const offered = await runAgentTurn({ ...base, sessionId: "hydrogen-only", modelOptions: { model: "gemini-4-hydrogen-low", reasoning: null } });
+    expect(offered.ok).toBe(true);
+    expect(entries().filter((entry) => entry.method === "session/set_model").at(-1)!.params).toMatchObject({ modelId: "gemini-4-hydrogen-low" });
   });
 
   it("reads agy 1.5's call_mcp_tool as the MCP tool it runs: Writer's own tools are named and allowed at every level, another server's are named with their server", async () => {

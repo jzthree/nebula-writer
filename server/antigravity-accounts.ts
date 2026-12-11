@@ -29,6 +29,12 @@ import { blockedFor, hopAccounts } from "./hop-accounts";
  * reading, then accounts with no reading. An account at its limit, by hop's
  * reading or by its own notice to Writer, is skipped until it resets.
  *
+ * Accounts can be on different plans: one may not offer the model a run
+ * asks for (an account that has only Gemini 4 Hydrogen, asked for Gemini 4
+ * Carbon). agy says so when the session opens; the run then goes on with the
+ * next account, as for a quota, and that account is skipped for that model
+ * for a while.
+ *
  * Only runs with full tool access switch: a narrower run keeps its data in
  * Writer's own folder under ~/.gemini (--app-data-dir), which holds no
  * other account's login.
@@ -48,10 +54,40 @@ export const ANTIGRAVITY_LIMIT_COOLDOWN_MS = 30 * 60_000;
 
 const SANDBOX_PROFILE = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/security"))(deny process-exec (literal "/usr/bin/open"))';
 
+/** How long an account that did not offer a model is skipped for that model (its plan may change). */
+export const ANTIGRAVITY_MODEL_RECHECK_MS = 60 * 60_000;
+
+/**
+ * agy would not run the model on this account: the models the account
+ * offers (agy's names for them, when it listed them) leave it out, or agy
+ * turned the model down (`detail`, its words).
+ */
+export class AntigravityModelUnavailableError extends Error {
+  constructor(readonly model: string, account: AntigravityAccount | null | undefined, offered: string[], detail: string | null = null) {
+    super(`The Antigravity account ${account?.label ?? DEFAULT_ACCOUNT.label} does not offer ${model}${offered.length ? `; it offers ${offered.join(", ")}` : ""}${detail ? ` (${detail})` : ""}.`);
+    this.name = "AntigravityModelUnavailableError";
+  }
+}
+
 const limitedUntil = new Map<string, number>();
+/** Account and model → until when the account is taken not to offer the model. */
+const lacksModelUntil = new Map<string, number>();
 
 function keyOf(account: AntigravityAccount): string {
   return account.dir ?? "default";
+}
+
+function modelKey(account: AntigravityAccount, model: string): string {
+  return `${keyOf(account)}\n${model}`;
+}
+
+/** Writer saw this account turn down `model`: skip it for that model for a while. */
+export function noteAntigravityModelUnavailable(account: AntigravityAccount, model: string, now: number = Date.now()): void {
+  lacksModelUntil.set(modelKey(account, model), now + ANTIGRAVITY_MODEL_RECHECK_MS);
+}
+
+function lacksModel(account: AntigravityAccount, model: string | null, now: number): boolean {
+  return model !== null && (lacksModelUntil.get(modelKey(account, model)) ?? 0) > now;
 }
 
 function labelFor(dir: string): string {
@@ -135,14 +171,20 @@ function limitedTill(account: AntigravityAccount, model: string | null, readings
 
 /**
  * The accounts a run may use, in the order to try them, with those at their
- * limit left out; `waiting` says when each left out empties again.
+ * limit left out (`waiting` says when each empties again) and those that
+ * did not offer the model (`lacking`).
  */
-export function antigravityRunOrder(model: string | null, toolAccess: AiToolAccess, env: NodeJS.ProcessEnv = process.env, now: number = Date.now(), home: string = homedir()): { order: AntigravityAccount[]; waiting: Array<{ account: AntigravityAccount; until: number }> } {
+export function antigravityRunOrder(model: string | null, toolAccess: AiToolAccess, env: NodeJS.ProcessEnv = process.env, now: number = Date.now(), home: string = homedir()): { order: AntigravityAccount[]; waiting: Array<{ account: AntigravityAccount; until: number }>; lacking: AntigravityAccount[] } {
   const accounts = toolAccess === "full" ? antigravityAccounts(env, home) : [DEFAULT_ACCOUNT];
   const readings = hopReadings(env, home);
   const waiting: Array<{ account: AntigravityAccount; until: number }> = [];
+  const lacking: AntigravityAccount[] = [];
   const free: Array<{ account: AntigravityAccount; index: number; rank: number; headroom: number }> = [];
   accounts.forEach((account, index) => {
+    if (lacksModel(account, model, now)) {
+      lacking.push(account);
+      return;
+    }
     const until = limitedTill(account, model, readings, home, now);
     if (until !== null) {
       waiting.push({ account, until });
@@ -156,7 +198,7 @@ export function antigravityRunOrder(model: string | null, toolAccess: AiToolAcce
     free.push({ account, index, rank, headroom: state.headroom ?? 0 });
   });
   free.sort((a, b) => a.rank - b.rank || b.headroom - a.headroom || a.index - b.index);
-  return { order: free.map((entry) => entry.account), waiting };
+  return { order: free.map((entry) => entry.account), waiting, lacking };
 }
 
 /** How to start agy as `account`: the command and the arguments that go before agy's own. */
@@ -173,10 +215,10 @@ function when(at: number): string {
 
 /**
  * Run `attempt` on the first account with room, and when that account turns
- * out to be at its quota (or signed out), again on the next, in the
- * conversation the first opened (accounts share agy's conversations). `canSwitch`
- * says whether a retry is still safe (nothing staged yet, not stopped);
- * `onNote` hears which account a run goes on and why.
+ * out to be at its quota (or signed out, or not to offer the model), again on
+ * the next, in the conversation the first opened (accounts share agy's
+ * conversations). `canSwitch` says whether a retry is still safe (nothing
+ * staged yet, not stopped); `onNote` hears which account a run goes on and why.
  */
 export async function onAntigravityAccounts<T extends { text: string; sessionId?: string | null }>(
   options: { model: string | null; toolAccess: AiToolAccess; canSwitch: () => boolean; onNote: (note: string) => void; env?: NodeJS.ProcessEnv; home?: string },
@@ -192,8 +234,13 @@ export async function onAntigravityAccounts<T extends { text: string; sessionId?
   for (const { account, until } of first.waiting) {
     why.push(`${account.label} is at its quota until ${when(until)}`);
   }
+  for (const account of first.lacking) {
+    why.push(`${account.label} does not offer ${options.model}`);
+  }
   if (!first.order.length && why.length) {
-    options.onNote(`Every Antigravity account is at its quota: ${why.join("; ")}.`);
+    options.onNote(first.lacking.length
+      ? `No Antigravity account can run ${options.model} now: ${why.join("; ")}.`
+      : `Every Antigravity account is at its quota: ${why.join("; ")}.`);
   }
   // With every account at its limit, the first is asked anyway: its notice is the answer.
   let account: AntigravityAccount = first.order[0] ?? antigravityAccounts(env, home)[0] ?? DEFAULT_ACCOUNT;
@@ -204,6 +251,7 @@ export async function onAntigravityAccounts<T extends { text: string; sessionId?
     }
     let result: T;
     let stopText: string | null = null;
+    let unavailable: AntigravityModelUnavailableError | null = null;
     try {
       result = await attempt(account, sessionId);
       // The next account carries on the conversation this one opened.
@@ -211,7 +259,8 @@ export async function onAntigravityAccounts<T extends { text: string; sessionId?
       if (antigravityLimitText(result.text) || antigravitySignedOutText(result.text)) stopText = result.text;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (!antigravityLimitText(message) && !antigravitySignedOutText(message)) throw error;
+      if (error instanceof AntigravityModelUnavailableError) unavailable = error;
+      else if (!antigravityLimitText(message) && !antigravitySignedOutText(message)) throw error;
       stopText = message;
       result = undefined as unknown as T;
       if (!options.canSwitch()) throw error;
@@ -219,14 +268,21 @@ export async function onAntigravityAccounts<T extends { text: string; sessionId?
     if (stopText === null || !options.canSwitch()) {
       return { result, account };
     }
-    const signedOut = antigravitySignedOutText(stopText) && !antigravityLimitText(stopText);
-    const until = noteAntigravityLimit(account, signedOut ? "" : stopText);
+    let reason: string;
+    if (unavailable) {
+      noteAntigravityModelUnavailable(account, unavailable.model);
+      reason = `${account.label} does not offer ${unavailable.model}`;
+    } else {
+      const signedOut = antigravitySignedOutText(stopText) && !antigravityLimitText(stopText);
+      const until = noteAntigravityLimit(account, signedOut ? "" : stopText);
+      reason = signedOut ? `${account.label} is signed out` : `${account.label} is at its quota until ${when(until)}`;
+    }
     const next = plan().order.find((candidate) => !tried.has(keyOf(candidate)));
     if (!next) {
-      if (result === undefined) throw new Error(stopText);
+      if (result === undefined) throw new Error(unavailable && why.length ? `${stopText} No other Antigravity account can run it now: ${why.join("; ")}.` : stopText);
       return { result, account };
     }
-    why.push(signedOut ? `${account.label} is signed out` : `${account.label} is at its quota until ${when(until)}`);
+    why.push(reason);
     account = next;
   }
 }
@@ -234,4 +290,5 @@ export async function onAntigravityAccounts<T extends { text: string; sessionId?
 /** For tests. */
 export function resetAntigravityAccounts(): void {
   limitedUntil.clear();
+  lacksModelUntil.clear();
 }
