@@ -6,7 +6,8 @@
 // Checks everything the Word task pane needs: certificate present and trusted,
 // the sidecar's HTTPS listener answering, the task pane and icons served, the
 // manifest installed in Word's sideload folder and pointing at the right URL,
-// Word itself, and the Office.js CDN. Exit code 1 when something needs fixing.
+// the manifest Word on the web uploads, Word itself, and the Office.js CDN.
+// Exit code 1 when something needs fixing.
 
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -70,6 +71,12 @@ add("Task pane served", taskpane.ok, `${expectedTaskpane} → ${taskpane.detail}
 const icon = await fetchStatus(`https://localhost:${port}/word/icon-32.png`);
 add("Ribbon icons served", icon.ok, `/word/icon-32.png → ${icon.detail}`, "npm run word:icons && npm run build");
 
+// Word on the web: it installs the add-in from the manifest the sidecar serves.
+const webManifestUrl = `https://localhost:${port}/word/manifest.xml`;
+const webManifest = await fetchText(webManifestUrl);
+const webSource = /<SourceLocation DefaultValue="([^"]+)"/.exec(webManifest.body ?? "")?.[1];
+add("Manifest for Word on the web", webManifest.ok && webSource === expectedTaskpane, webManifest.ok ? `${webManifestUrl} → SourceLocation ${webSource ?? "missing"}` : `${webManifestUrl} → ${webManifest.detail}`, "restart the sidecar (a build from before Word on the web support does not serve it)");
+
 // Manifest ----------------------------------------------------------------
 if (existsSync(manifestPath)) {
   const manifest = readFileSync(manifestPath, "utf8");
@@ -121,6 +128,7 @@ if (failed) {
 } else {
   console.log("All checks passed. In Word: Home › Nebula Writer opens the pane.");
 }
+console.log(`Word on the web (Microsoft 365 in Chrome or Edge on this Mac): open ${webManifestUrl} to download the manifest, then in a document choose Home › Add-ins › More Add-ins › My Add-ins › Upload My Add-in and pick it (docs/word-addin.md, "Word on the web").`);
 
 /* ------------------------------------------------------------------------ */
 
@@ -159,6 +167,22 @@ function fetchJson(url) {
     });
     req.setTimeout(3000, () => req.destroy(new Error("timeout")));
     req.on("error", (error) => resolveResult({ ok: false, error: describeNetworkError(error) }));
+  });
+}
+
+function fetchText(url) {
+  return new Promise((resolveResult) => {
+    const req = https.get(url, { agent: agentFor(url) }, (response) => {
+      let data = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { data += chunk; });
+      response.on("end", () => {
+        const status = response.statusCode ?? 0;
+        resolveResult({ ok: status >= 200 && status < 400, detail: `HTTP ${status}`, body: data });
+      });
+    });
+    req.setTimeout(5000, () => req.destroy(new Error("timeout")));
+    req.on("error", (error) => resolveResult({ ok: false, detail: describeNetworkError(error), body: null }));
   });
 }
 

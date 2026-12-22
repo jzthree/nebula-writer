@@ -159,4 +159,11 @@ Next, in Microsoft Word:
 
 If the pane is blank: Safari › Develop › <your Mac> › taskpane.html shows its console
 (run: defaults write com.microsoft.Word OfficeWebAddinDeveloperExtras -bool true; then relaunch Word).
+
+In Word on the web (Microsoft 365 in Chrome or Edge, on this Mac):
+  1. Open https://localhost:${PORT}/word/manifest.xml; it downloads nebula-writer-manifest.xml.
+  2. Open a document, then Home › Add-ins › More Add-ins › My Add-ins › Upload My Add-in, and pick that file.
+  3. Click Home › Nebula Writer. If the browser asks to let the page reach devices on your
+     local network, allow it: the pane is served by this Mac's sidecar.
+  The upload is kept by that browser; upload it again after clearing the browser's site data.
 EOF

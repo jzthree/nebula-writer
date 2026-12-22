@@ -5,6 +5,7 @@ import { copyFile, open, readFile, readdir, writeFile, mkdir, stat } from "node:
 import { homedir, networkInterfaces } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_TLS_PORT } from "./tls";
 import express, { type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { exportDocx, exportTrackedChangesFromSourceWithReport, importDocx, type TrackedChangeExportReport, extractDocxComments, extractDocxImages } from "./docx";
@@ -1817,6 +1818,23 @@ export function createWriterApp() {
     }
   });
 
+  // The Word add-in's manifest, for Word on the web (Microsoft 365 in a
+  // browser), which installs an add-in by uploading its manifest (Home ›
+  // Add-ins › More Add-ins › My Add-ins › Upload My Add-in) rather than from
+  // Word's sideload folder: downloaded here, it points at this sidecar's HTTPS
+  // port, and its download is the browser's own check that it trusts the
+  // certificate the pane needs.
+  app.get("/word/manifest.xml", (_request, response, next) => {
+    try {
+      response.setHeader("Content-Type", "application/xml; charset=utf-8");
+      response.setHeader("Content-Disposition", "attachment; filename=\"nebula-writer-manifest.xml\"");
+      response.setHeader("Cache-Control", "no-cache");
+      response.send(wordAddinManifest());
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // Local-first entry point: serve the built Writer web app so the sidecar IS
   // a full local Writer at http://localhost:<port> — same origin as AI and the
   // terminal, no cross-origin/CORS/Local-Network-Access dance. Only mounted
@@ -1913,6 +1931,14 @@ registerCollabBridgeHooks({
     return true;
   }
 });
+
+/** word/manifest.xml pointed at the HTTPS port this sidecar listens on (else WRITER_TLS_PORT, else 8443). */
+export function wordAddinManifest(env: NodeJS.ProcessEnv = process.env): string {
+  const manifest = readFileSync(fileURLToPath(new URL("../word/manifest.xml", import.meta.url)), "utf8");
+  const configured = Number.parseInt(env.WRITER_TLS_PORT ?? "", 10);
+  const port = tlsHealth()?.port ?? (Number.isSafeInteger(configured) && configured > 0 && configured < 65_536 ? configured : DEFAULT_TLS_PORT);
+  return manifest.replaceAll(`https://localhost:${DEFAULT_TLS_PORT}`, `https://localhost:${port}`);
+}
 
 function tlsHealth(): { port: number; wordAddinUrl: string } | null {
   const port = Number.parseInt(process.env.WRITER_TLS_ACTIVE_PORT ?? "", 10);

@@ -463,6 +463,40 @@ failure.
 | `WRITER_TLS_CERT` / `WRITER_TLS_KEY` | `<dir>/localhost.pem`, `<dir>/localhost-key.pem` | Explicit PEM paths |
 | `WRITER_TLS=0` | — | Disable the HTTPS listener |
 
+### Word on the web (Microsoft 365 in a browser)
+
+The same pane runs in Word on the web, in Chrome or Edge on the Mac where the
+sidecar runs (the pane is served from `https://localhost:8443`, so the browser
+must be on that machine). After `npm run word:setup`:
+
+1. Open `https://localhost:8443/word/manifest.xml`. It downloads
+   `nebula-writer-manifest.xml`, pointed at the sidecar's HTTPS port; the
+   download working also shows the browser trusts the certificate.
+2. Open a document in Word on the web, then **Home › Add-ins › More Add-ins**,
+   the **My Add-ins** tab, **Manage My Add-ins › Upload My Add-in**, and pick the
+   downloaded file.
+3. Click **Home › Nebula Writer**. The first time, the browser asks whether the
+   page may reach devices on your local network: allow it. Word on the web
+   lets its add-ins ask (Chrome and Edge 142+ block a public site's frames from
+   reaching `localhost` otherwise).
+
+Things that differ from Word for Mac:
+
+- The upload is kept by that browser profile; upload again after clearing its
+  site data or in another browser. A work or school account whose admin turned
+  off user-uploaded add-ins has no *Upload My Add-in*.
+- The pane's settings (Settings in the pane) start at their defaults: the
+  browser keeps them apart from Word for Mac's. Conversations are kept by the
+  sidecar, keyed by the document's address, so a OneDrive or SharePoint
+  document opened in Word for Mac and on the web shares its conversation when
+  both report the same address.
+- *Visible* scope is off: Word on the web does not report the pages on screen
+  (WordApiDesktop); caret and selection work as on the Mac.
+- Firefox may block the pane from reaching `localhost` (an open office-js
+  issue reports this for Outlook on the web); use Chrome or Edge.
+- To inspect the pane, use the browser's developer tools and pick the
+  `taskpane.html` frame.
+
 ### Windows
 
 Not scripted. Generate a certificate trusted by the machine (for example with
@@ -508,6 +542,7 @@ Trusted Add-in Catalogs).
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | Blank pane | certificate not trusted or listener down | `npm run word:doctor` |
+| Blank pane in Word on the web | local network access was blocked, or the browser does not trust the certificate | allow *Local network access* for the Word page (the icon left of its address › Site settings); check that `https://localhost:8443/word/manifest.xml` opens |
 | "No Word" pill in a browser | expected — use `?mock=1` to demo | — |
 | "No Writer" pill | sidecar not running / no HTTPS | `npm run sidecar` after `word:setup`, check `WRITER_TLS_PORT` |
 | Add-in missing from the ribbon | Word was running when the manifest was installed | quit and reopen Word |

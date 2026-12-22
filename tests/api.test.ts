@@ -24,6 +24,24 @@ describe("writer sidecar API", () => {
     expect(badRunId.statusCode).toBe(400);
   });
 
+  it("serves the Word add-in's manifest for Word on the web, pointed at this sidecar's HTTPS port", async () => {
+    const before = process.env.WRITER_TLS_ACTIVE_PORT;
+    try {
+      delete process.env.WRITER_TLS_ACTIVE_PORT;
+      const plain = await requestBuffer("GET", "/word/manifest.xml");
+      expect(plain.statusCode).toBe(200);
+      expect(String(plain.headers["content-disposition"] ?? plain.headers["Content-Disposition"])).toContain("nebula-writer-manifest.xml");
+      expect(plain.body.toString("utf8")).toContain('<SourceLocation DefaultValue="https://localhost:8443/word/taskpane.html" />');
+
+      process.env.WRITER_TLS_ACTIVE_PORT = "9443";
+      const moved = (await requestBuffer("GET", "/word/manifest.xml")).body.toString("utf8");
+      expect(moved).toContain('<SourceLocation DefaultValue="https://localhost:9443/word/taskpane.html" />');
+      expect(moved).not.toContain("localhost:8443");
+    } finally {
+      if (before === undefined) delete process.env.WRITER_TLS_ACTIVE_PORT; else process.env.WRITER_TLS_ACTIVE_PORT = before;
+    }
+  });
+
   it("reports health and local provider state", async () => {
     const response = await requestBuffer("GET", "/api/health");
     const body = JSON.parse(response.body.toString("utf8")) as {
